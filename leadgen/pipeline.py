@@ -84,6 +84,7 @@ _STATUS_POINTS = {
     verify.UNCHECKABLE: 10,
     verify.NO_SITE_UNCHECKED: 35,
     verify.LISTED_UNCHECKED: 5,
+    verify.ACTIVE: 0,
 }
 
 
@@ -206,6 +207,16 @@ def opener(lead: Lead) -> str:
             f"but {host or 'your website'} isn't working right now - "
             f"{_phrase(detail, _BROKEN_PHRASES)}."
         )
+    elif s == verify.ACTIVE:
+        if "tap-to-call" in lead.website_detail:
+            gap = (
+                f"and I noticed {host} doesn't have a tap-to-call button for "
+                "mobile visitors."
+            )
+        elif "slow to respond" in lead.website_detail:
+            gap = f"and I noticed {host} is slow to load, which costs calls."
+        else:
+            gap = f"and I wanted to ask how well {host} is turning visitors into calls."
     elif s == verify.PARKED:
         gap = f"but {host} is showing a placeholder page instead of your business."
     elif s == verify.FREE_SUBDOMAIN:

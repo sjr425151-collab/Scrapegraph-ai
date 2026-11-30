@@ -400,3 +400,28 @@ def test_export_row_normalises_state():
     assert (
         lead.state == "MI" and lead.city == "" and lead.category == "General Dentistry"
     )
+
+
+def test_light_check_grades(monkeypatch):
+    serve(
+        monkeypatch,
+        {
+            "acmeroofing.com": (
+                200,
+                MODERN.replace("Call (517)", "Call <a href='tel:5173210100'>(517)"),
+            )
+        },
+    )
+    lead = make_lead(listed_website="https://acmeroofing.com")
+    verify.light_check(lead)
+    assert lead.website_status == verify.ACTIVE
+    assert "tap-to-call" not in lead.website_detail
+    serve(monkeypatch, {"acmeroofing.com": (200, MODERN)})
+    lead = make_lead(listed_website="https://acmeroofing.com")
+    verify.light_check(lead)
+    assert "no tap-to-call" in lead.website_detail
+    assert "tap-to-call button" in pipeline.opener(lead)
+    monkeypatch.setattr(verify, "dns_status", lambda h: "nxdomain")
+    other = make_lead(listed_website="http://idfpr.com")
+    verify.light_check(other)
+    assert other.website_status == verify.NO_SITE_UNCHECKED

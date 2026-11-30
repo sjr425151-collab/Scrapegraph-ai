@@ -38,6 +38,7 @@ class Page:
     status: Optional[int]
     error: Optional[str]
     text: str = ""
+    elapsed: float = 0.0  # seconds to first response
 
 
 def fetch(url: str, timeout: int = 12) -> Page:
@@ -46,7 +47,7 @@ def fetch(url: str, timeout: int = 12) -> Page:
         r = session().get(url, timeout=timeout, allow_redirects=True)
         ctype = r.headers.get("content-type", "")
         text = r.text[:400_000] if ("html" in ctype or not ctype) else ""
-        return Page(url, r.url, r.status_code, None, text)
+        return Page(url, r.url, r.status_code, None, text, r.elapsed.total_seconds())
     except requests.RequestException as e:
         return Page(url, url, None, type(e).__name__)
 

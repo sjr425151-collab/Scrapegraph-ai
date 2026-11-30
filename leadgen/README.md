@@ -93,7 +93,21 @@ python -m leadgen.export --list-categories "med spa"   # preview category matche
 python -m leadgen.export --industry "dentist" --region TX
 python -m leadgen.export --industry "plumbing" --region "Austin, TX" --radius 30
 python -m leadgen.export --industry "roofing" --region US --no-website-only
+python -m leadgen.export --industry "plumbing" --region TX --check-sites --opportunities-only
 ```
+
+`--check-sites` is a light website grade: one homepage request per site, 16
+at a time. Each site is graded as follows:
+
+- **Broken:** the domain is gone, the page returns 404 or 5xx, or it
+  redirects to a directory.
+- **Parked:** a for-sale or "coming soon" page.
+- **Outdated:** no mobile viewport, an invalid SSL certificate, or an old
+  copyright year together with one other sign.
+- **OK:** none of the above. Notes flag a response slower than 5 seconds or a
+  missing tap-to-call link.
+
+Findings are only stated for domains that look like the business's own.
 
 - **Industry:** matched to Overture's category catalogue, which is cached per
   release. Use `--categories` to override the match.

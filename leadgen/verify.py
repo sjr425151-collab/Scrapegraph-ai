@@ -230,7 +230,33 @@ def check_site(url: str, lead: Lead | None = None) -> tuple[str, str, str]:
     signals = outdated_signals(page.text, final, https_ok)
     if signals and (signals[0].startswith("not mobile") or len(signals) >= 2):
         return OUTDATED, f"{host}: " + "; ".join(signals), final
-    return ACTIVE, f"{host} is live" + (f" ({signals[0]})" if signals else ""), final
+    notes = list(signals)
+    if page.elapsed > 5:
+        notes.append(f"slow to respond ({page.elapsed:.1f}s)")
+    if "tel:" not in page.text.lower():
+        notes.append("no tap-to-call phone link")
+    return (
+        ACTIVE,
+        f"{host} is live" + (f" ({'; '.join(notes)})" if notes else ""),
+        final,
+    )
+
+
+def light_check(lead: Lead) -> None:
+    """One-request website grade for an export row (no search, no probing).
+    Never blames a domain that does not look like the business's own."""
+    status, detail, final = check_site(lead.listed_website, lead)
+    own = registrable_domain(lead.listed_website)
+    if status in (BROKEN, PARKED, OUTDATED, FREE_SUBDOMAIN) and not (
+        domain_matches(lead.name, own, lead.city)
+        or any(h in own for h in config.FREE_SITE_HOSTS)
+    ):
+        status = NO_SITE_UNCHECKED
+        detail = f"listed 'website' {own} does not look like the business's own domain"
+        final = ""
+    elif status == NO_WEBSITE:  # listed URL is a directory page
+        status = NO_SITE_UNCHECKED
+    lead.website_status, lead.website_detail, lead.website_url = status, detail, final
 
 
 def _belongs(lead: Lead, page: Page) -> bool:

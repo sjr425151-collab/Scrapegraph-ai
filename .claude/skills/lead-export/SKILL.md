@@ -64,6 +64,11 @@ ones, choose them explicitly with `--categories cat_a,cat_b`.
   website listed.
 - **Rows:** each row says "No website listed (not checked)" or "Website listed
   (not checked)". No-website rows rank first.
+- **Site quality:** when the user wants it, add `--check-sites`. It makes one
+  homepage request per site (about 25 seconds per 200 sites) and grades each
+  as Broken, Parked, Outdated, OK or not checkable, with notes such as slow
+  load or no tap-to-call link. Add `--opportunities-only` to drop sites that
+  passed.
 
 ## 4. Deliver
 

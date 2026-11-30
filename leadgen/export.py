@@ -14,12 +14,14 @@ audited; each row says whether a website is listed.
 """
 
 import argparse
+import collections
 import datetime as dt
 import json
 import logging
 import math
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from . import config, pipeline, sources, verify
 from .lead import Lead, phone_digits
@@ -221,6 +223,14 @@ def to_lead(row: tuple, release: str) -> Lead | None:
     return lead
 
 
+def _safe_check(lead: Lead) -> None:
+    try:
+        verify.light_check(lead)
+    except Exception as e:  # noqa: BLE001 - one bad site must not stop the export
+        lead.website_status = verify.UNCHECKABLE
+        lead.website_detail = f"check failed: {type(e).__name__}"
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Any-industry lead export")
     p.add_argument("--industry", help='e.g. "dentist" or "plumbing, hvac"')
@@ -236,6 +246,16 @@ def main() -> None:
     )
     p.add_argument("--max-reviews", type=int, default=config.MAX_REVIEWS)
     p.add_argument("--no-website-only", action="store_true")
+    p.add_argument(
+        "--check-sites",
+        action="store_true",
+        help="light one-request grade of each listed website",
+    )
+    p.add_argument(
+        "--opportunities-only",
+        action="store_true",
+        help="with --check-sites: drop leads whose website passed the check",
+    )
     p.add_argument("--data-dir", default=config.DATA_DIR)
     p.add_argument("--out-dir", default=config.OUTPUT_DIR)
     a = p.parse_args()
@@ -287,6 +307,20 @@ def main() -> None:
         lead.score = pipeline.score(lead)
         lead.opener = pipeline.opener(lead)
         leads.append(lead)
+    if a.check_sites:
+        listed = [x for x in leads if x.listed_website]
+        log.info("light-checking %d websites", len(listed))
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            list(pool.map(_safe_check, listed))
+        if a.opportunities_only:
+            leads = [x for x in leads if x.website_status != verify.ACTIVE]
+        for x in leads:
+            x.score = pipeline.score(x)
+            x.opener = pipeline.opener(x)
+        log.info(
+            "site grades: %s",
+            dict(collections.Counter(x.website_status for x in listed)),
+        )
     leads.sort(key=lambda x: (-x.score, x.state, x.city))
 
     slug = re.sub(r"[^a-z0-9]+", "-", (a.industry or cats[0]).lower()).strip("-")
