@@ -364,3 +364,39 @@ def test_unrelated_listed_domain_is_not_attributed(monkeypatch):
     )
     verify.verify(own)
     assert own.website_status == verify.BROKEN
+
+
+def test_export_category_matching_and_regions():
+    from leadgen import export
+
+    cat = [
+        {"primary": "dental_clinic", "hierarchy": ["health_care", "outpatient", "dental_clinic"], "n": 9},
+        {"primary": "general_dentistry", "hierarchy": ["health_care", "outpatient", "dental_clinic", "general_dentistry"], "n": 5},
+        {"primary": "pediatric_dentistry", "hierarchy": ["health_care", "outpatient", "dental_clinic", "pediatric_dentistry"], "n": 3},
+        {"primary": "dentistry_school", "hierarchy": ["education", "dentistry_school"], "n": 1},
+        {"primary": "roofing", "hierarchy": ["services", "home_service", "roofing"], "n": 8},
+        {"primary": "waterproofing", "hierarchy": ["services", "home_service", "waterproofing"], "n": 2},
+    ]  # fmt: skip
+    got = [c["primary"] for c in export.match_categories("dentist", cat)]
+    assert set(got) == {"dental_clinic", "general_dentistry", "pediatric_dentistry"}
+    assert [c["primary"] for c in export.match_categories("roofing", cat)] == [
+        "roofing"
+    ]
+    sql, label = export.parse_region("MI", 25)
+    assert "'US-MI'" in sql and label == "mi"
+    assert export.parse_region("US", 25) == ("", "us")
+    assert "'TX'" in export.parse_region("Texas", 25)[0]
+
+
+def test_export_row_normalises_state():
+    from leadgen import export
+
+    row = (
+        "id1", "Smile Dental", "general_dentistry", ["+1 616-321-0100"], None, [],
+        [], "1 Main", "Michigan", "49423", "US-MI", 42.7, -86.1, "2026-02-01",
+        ["Foursquare"],
+    )  # fmt: skip
+    lead = export.to_lead(row, "r")
+    assert (
+        lead.state == "MI" and lead.city == "" and lead.category == "General Dentistry"
+    )

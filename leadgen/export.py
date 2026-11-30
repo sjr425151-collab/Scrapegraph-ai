@@ -1,0 +1,307 @@
+"""Any-industry lead export from Overture Maps Places (no LLM, no paid APIs).
+
+Examples::
+
+    python -m leadgen.export --list-categories dentist
+    python -m leadgen.export --industry "dentist" --region TX
+    python -m leadgen.export --industry "plumbing" --region "Austin, TX" --radius 30
+    python -m leadgen.export --industry "roofing" --region US --no-website-only
+
+Rules (same as volume mode): US business, open, not a branded chain, a
+dialable phone number, a dated listing update within ``--recent-months`` and
+fewer than ``--max-reviews`` reviews when a count is known. Websites are not
+audited; each row says whether a website is listed.
+"""
+
+import argparse
+import datetime as dt
+import json
+import logging
+import math
+import os
+import re
+
+from . import config, pipeline, sources, verify
+from .lead import Lead, phone_digits
+from .net import session
+
+log = logging.getLogger("leadgen")
+_US_BBOX = "bbox.xmin BETWEEN -180 AND -65 AND bbox.ymin BETWEEN 17 AND 72"
+
+
+def _path(release: str) -> str:
+    return f"s3://overturemaps-us-west-2/release/{release}/theme=places/type=place/*"
+
+
+def category_catalog(con, release: str, data_dir: str) -> list[dict]:
+    """US category list [{primary, hierarchy, n}], cached per Overture release."""
+    cache = os.path.join(data_dir, f"overture_categories_{release}.json")
+    if os.path.exists(cache):
+        with open(cache, encoding="utf-8") as f:
+            return json.load(f)
+    rows = con.execute(
+        f"""SELECT taxonomy.primary, any_value(taxonomy.hierarchy), count(*)
+            FROM read_parquet('{_path(release)}')
+            WHERE {_US_BBOX} AND addresses[1].country = 'US'
+              AND taxonomy.primary IS NOT NULL
+            GROUP BY 1 ORDER BY 3 DESC"""
+    ).fetchall()
+    cats = [{"primary": p, "hierarchy": h or [], "n": n} for p, h, n in rows]
+    os.makedirs(data_dir, exist_ok=True)
+    with open(cache, "w", encoding="utf-8") as f:
+        json.dump(cats, f)
+    return cats
+
+
+def _stems(text: str) -> list[str]:
+    out = []
+    for w in re.findall(r"[a-z]+", text.lower()):
+        if len(w) < 3 or w in ("and", "the", "for", "services", "service", "company"):
+            continue
+        for suf in ("ers", "ing", "ies", "es", "er", "s"):
+            if w.endswith(suf) and len(w) - len(suf) >= 4:
+                w = w[: -len(suf)]
+                break
+        out.append(w)
+    return out
+
+
+# Categories that rarely mean "the businesses that do X" unless asked for.
+_OFF_INTENT = r"school|university|college|store|supply|supplies|supplier|wholesale|manufactur|equipment|association"
+
+
+def match_categories(industry: str, catalog: list[dict]) -> list[dict]:
+    """Categories for a free-text industry: exact phrase first, then all words,
+    then any word. Comma-separated industries are matched independently."""
+    found: dict[str, dict] = {}
+    for part in [p.strip() for p in industry.split(",") if p.strip()]:
+        phrase = re.sub(r"[^a-z]+", "_", part.lower()).strip("_")
+        stems = _stems(part)
+
+        def text(c):
+            return " ".join([c["primary"], *c["hierarchy"]])
+
+        tiers = [
+            lambda c: re.search(rf"(^|_){phrase}", c["primary"]),
+            lambda c: stems and all(s in text(c) for s in stems),
+            lambda c: any(re.search(rf"(^|_){s}", c["primary"]) for s in stems),
+        ]
+        for test in tiers:
+            hits = [c for c in catalog if test(c)]
+            if hits:
+                found.update({c["primary"]: c for c in hits})
+                break
+    by_name = {c["primary"]: c for c in catalog}
+    parents: dict[str, int] = {}
+    for c in found.values():
+        if len(c["hierarchy"]) >= 2:
+            parents[c["hierarchy"][-2]] = parents.get(c["hierarchy"][-2], 0) + 1
+    for parent, kids in parents.items():  # e.g. dental_clinic for *_dentistry
+        # Only specific parents (depth >= 3), never buckets like home_service.
+        if kids >= 2 and parent in by_name and len(by_name[parent]["hierarchy"]) >= 3:
+            found[parent] = by_name[parent]
+    off = re.compile(_OFF_INTENT)
+    if not off.search(industry.lower()):
+        found = {k: v for k, v in found.items() if not off.search(k)}
+    return sorted(found.values(), key=lambda c: -c["n"])
+
+
+def parse_region(region: str, radius_miles: float) -> tuple[str, str]:
+    """Return (SQL filter, label). Accepts US, state code/name, 'City, ST'."""
+    r = region.strip()
+    if r.upper() in ("US", "USA", "NATIONWIDE", "ALL", ""):
+        return "", "us"
+    states = []
+    for part in [p.strip() for p in r.split(";") if p.strip()]:
+        code = part.upper() if part.upper() in config.US_STATES else None
+        code = code or config.STATE_BY_NAME.get(part.lower())
+        if code:
+            states.append(code)
+            continue
+        # "City, ST": geocode and use a radius box (catches suburbs).
+        res = (
+            session()
+            .get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": f"{part}, USA", "format": "jsonv2", "limit": 1},
+                headers={"User-Agent": "SpotlightLeadgen/1.0 (lead export)"},
+                timeout=20,
+            )
+            .json()
+        )
+        if not res:
+            raise SystemExit(f"Could not locate region {part!r}")
+        lat, lon = float(res[0]["lat"]), float(res[0]["lon"])
+        dlat = radius_miles / 69.0
+        dlon = radius_miles / (69.0 * max(0.2, math.cos(math.radians(lat))))
+        box = (
+            f"(bbox.ymin BETWEEN {lat - dlat} AND {lat + dlat} AND "
+            f"bbox.xmin BETWEEN {lon - dlon} AND {lon + dlon})"
+        )
+        label = re.sub(r"[^a-z]+", "-", part.lower()).strip("-")
+        return f"AND {box}", label
+    codes = ",".join(f"'{s}','US-{s}'" for s in states)  # Overture uses both
+    return f"AND addresses[1].region IN ({codes})", "-".join(states).lower()
+
+
+def _pretty(cat: str) -> str:
+    return cat.replace("_", " ").title()
+
+
+def fetch(con, release, cats, region_sql, cutoff) -> list[tuple]:
+    names = ",".join("'" + c.replace("'", "''") + "'" for c in cats)
+    dated = sources._DATED
+    recency = (
+        f"AND list_max([x.update_time FOR x IN sources IF x.dataset IN ({dated})])"
+        f" >= '{cutoff}'"
+        if cutoff
+        else ""
+    )
+    return con.execute(f"""
+        SELECT id, names.primary, taxonomy.primary, phones, websites, socials, emails,
+               addresses[1].freeform, addresses[1].locality, addresses[1].postcode,
+               addresses[1].region, bbox.ymin, bbox.xmin,
+               list_max([x.update_time FOR x IN sources IF x.dataset IN ({dated})]),
+               list_distinct([x.dataset FOR x IN sources
+                   IF x.dataset IN ({dated}) AND x.update_time >= '{cutoff}'])
+        FROM read_parquet('{_path(release)}')
+        WHERE {_US_BBOX} AND addresses[1].country = 'US' {region_sql}
+          AND taxonomy.primary IN ({names})
+          AND len(phones) > 0
+          AND coalesce(operating_status, 'open') = 'open'
+          AND brand.wikidata IS NULL
+          AND confidence >= 0.5
+          {recency}
+        """).fetchall()
+
+
+def to_lead(row: tuple, release: str) -> Lead | None:
+    (pid, name, cat, phones, websites, socials, emails, street, city, zip_,
+     region, lat, lon, updated, datasets) = row  # fmt: skip
+    name = (name or "").strip()
+    phone = next((d for d in (phone_digits(p) for p in phones or []) if d), "")
+    if not name or not phone or phone[:3] in config.CANADA_AREA_CODES:
+        return None
+    state = (region or "").upper().removeprefix("US-")
+    if state not in config.US_STATES:
+        state = config.state_from_zip(zip_ or "")
+    if (city or "").lower() == config.US_STATES.get(state, "").lower():
+        city = ""  # locality filled with the state name
+    if not state or verify.seo_style_name(name, city or "", state):
+        return None
+    lead = Lead(
+        name=name,
+        phone=phone,
+        category=_pretty(cat),
+        source="Overture Maps",
+        source_id=f"overture:{pid}",
+        city=city or "",
+        zip=(zip_ or "")[:5],
+        state=state,
+        address=street or "",
+        email=(emails or [""])[0],
+        listed_website=(websites or [""])[0],
+        lat=lat,
+        lon=lon,
+    )
+    for url in socials or []:
+        lead.add_social(url)
+        lead.add_source(url)
+    updated = (updated or "")[:10]
+    lead.last_activity = updated
+    if updated:
+        lead.evidence.append(
+            f"listing updated {updated} in {'/'.join(datasets or [])} data "
+            f"(Overture Maps {release})"
+        )
+    else:
+        lead.evidence.append(
+            f"open listing in Overture Maps {release} (no dated update)"
+        )
+    return lead
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Any-industry lead export")
+    p.add_argument("--industry", help='e.g. "dentist" or "plumbing, hvac"')
+    p.add_argument("--categories", help="exact Overture categories, comma-separated")
+    p.add_argument("--list-categories", metavar="TERM", help="show matching categories")
+    p.add_argument("--region", default="US", help='US | TX | Texas | "Austin, TX"')
+    p.add_argument("--radius", type=float, default=25, help="miles around a city")
+    p.add_argument(
+        "--recent-months",
+        type=int,
+        default=config.RECENT_MONTHS,
+        help="dated listing update within N months (0 = no recency requirement)",
+    )
+    p.add_argument("--max-reviews", type=int, default=config.MAX_REVIEWS)
+    p.add_argument("--no-website-only", action="store_true")
+    p.add_argument("--data-dir", default=config.DATA_DIR)
+    p.add_argument("--out-dir", default=config.OUTPUT_DIR)
+    a = p.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+
+    release = sources._overture_release()
+    con = sources._duckdb()
+    con.execute(f"SET threads={os.cpu_count() or 4}")
+    catalog = category_catalog(con, release, a.data_dir)
+    if a.list_categories:
+        for c in match_categories(a.list_categories, catalog):
+            print(f"{c['n']:>8}  {c['primary']}  ({' > '.join(c['hierarchy'])})")
+        return
+    if a.categories:
+        cats = [c.strip() for c in a.categories.split(",") if c.strip()]
+    elif a.industry:
+        cats = [c["primary"] for c in match_categories(a.industry, catalog)]
+    else:
+        p.error("give --industry, --categories or --list-categories")
+    if not cats:
+        raise SystemExit("No Overture categories matched; try --list-categories")
+    log.info("categories: %s", ", ".join(cats))
+
+    today = dt.date.today()
+    cutoff = (
+        (today - dt.timedelta(days=round(a.recent_months * 30.44))).isoformat()
+        if a.recent_months > 0
+        else ""  # 0 = no recency requirement
+    )
+    region_sql, region_label = parse_region(a.region, a.radius)
+    rows = fetch(con, release, cats, region_sql, cutoff)
+    suppressed = pipeline.load_suppression(os.path.join(a.data_dir, "suppress.txt"))
+
+    leads, phones = [], set()
+    for row in rows:
+        lead = to_lead(row, release)
+        if not lead or lead.phone in phones or lead.phone in suppressed:
+            continue
+        if lead.reviews is not None and lead.reviews >= a.max_reviews:
+            continue
+        if a.no_website_only and lead.listed_website:
+            continue
+        phones.add(lead.phone)
+        lead.website_status = (
+            verify.LISTED_UNCHECKED if lead.listed_website else verify.NO_SITE_UNCHECKED
+        )
+        lead.website_detail = "website not checked (export without site audit)"
+        lead.discovered = today.isoformat()
+        lead.score = pipeline.score(lead)
+        lead.opener = pipeline.opener(lead)
+        leads.append(lead)
+    leads.sort(key=lambda x: (-x.score, x.state, x.city))
+
+    slug = re.sub(r"[^a-z0-9]+", "-", (a.industry or cats[0]).lower()).strip("-")
+    out = os.path.join(a.out_dir, f"{slug}_{region_label}_leads_{today}.csv")
+    pipeline.write_csv(out, leads)
+    nosite = sum(1 for x in leads if not x.listed_website)
+    log.info(
+        "%d leads (%d without a listed website) from %d rows -> %s",
+        len(leads),
+        nosite,
+        len(rows),
+        out,
+    )
+    print(out)
+
+
+if __name__ == "__main__":
+    main()

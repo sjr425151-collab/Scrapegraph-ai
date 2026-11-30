@@ -86,6 +86,26 @@ For maximum volume, e.g. `LEADGEN_REGION=US LEADGEN_STRICT=0 python -m leadgen -
 - **Nationwide data:** OpenStreetMap is fetched in about 140 tiles and cached
   for `LEADGEN_OSM_CACHE_DAYS`.
 
+## Any industry, any region (`python -m leadgen.export`)
+
+```bash
+python -m leadgen.export --list-categories "med spa"   # preview category matches
+python -m leadgen.export --industry "dentist" --region TX
+python -m leadgen.export --industry "plumbing" --region "Austin, TX" --radius 30
+python -m leadgen.export --industry "roofing" --region US --no-website-only
+```
+
+- **Industry:** matched to Overture's category catalogue, which is cached per
+  release. Use `--categories` to override the match.
+- **Region:** `US`, a state code or name (several separated by `;`), or
+  `"City, ST"`, which covers a radius in miles.
+- **Rules:** same as volume mode — open, unbranded, a dialable phone, a dated
+  listing update within `--recent-months` (0 disables it), and fewer than
+  `--max-reviews` reviews when known.
+- **No website audits.** Output goes to
+  `leadgen_output/<industry>_<region>_leads_<date>.csv` in the GoHighLevel
+  format.
+
 ## Full export without site audits (`LEADGEN_VERIFY=0`)
 
 `LEADGEN_VERIFY=0 LEADGEN_REGION=US LEADGEN_STRICT=0 python -m leadgen --target 0`

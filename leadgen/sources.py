@@ -269,7 +269,9 @@ def overture_candidates(limit: int, cutoff: str) -> list[Lead]:
         return []
     cats = ",".join(f"'{c}'" for c in _OVERTURE_CATEGORY)
     region = (
-        "" if config.REGION == "US" else f"AND addresses[1].region = '{config.REGION}'"
+        ""
+        if config.REGION == "US"
+        else f"AND addresses[1].region IN ('{config.REGION}', 'US-{config.REGION}')"
     )
     path = f"s3://overturemaps-us-west-2/release/{release}/theme=places/type=place/*"
     sql = f"""
@@ -315,7 +317,7 @@ def _from_overture(row: tuple, release: str) -> Lead | None:
         return None
     if cat in _GENERIC_CATS and not (classify(name) or config.CORE_TRADE.search(name)):
         return None  # catch-all category: the name must show a target trade
-    state = (region or "").upper()
+    state = (region or "").upper().removeprefix("US-")
     if state not in config.US_STATES:
         state = config.state_from_zip(zip_ or "")
     if not state:

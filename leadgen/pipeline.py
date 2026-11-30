@@ -165,7 +165,13 @@ def opener(lead: Lead) -> str:
     """Personalised first line built only from verified facts."""
     hi = f"Hi {lead.owner.split()[0]}" if lead.owner else "Hi"
     where = f" in {lead.city}" if lead.city else ""
-    looking, biz = _TRADE.get(lead.category, ("a contractor", "contracting"))
+    if lead.category in _TRADE:
+        looking, biz = _TRADE[lead.category]
+        who = "homeowners"
+    else:  # any other industry (leadgen.export)
+        trade = lead.category.lower()
+        looking = f"{trade} services"
+        biz, who = trade, "customers"
     if lead.reviews and lead.rating:
         proof = (
             f"You've earned a {lead.rating:.1f}-star Google rating from "
@@ -181,7 +187,7 @@ def opener(lead: Lead) -> str:
     s = lead.website_status
     if s in (verify.UNCONFIRMED, verify.NO_SITE_UNCHECKED):
         gap = (
-            f"but I couldn't find a website of your own for {lead.name}, so homeowners"
+            f"but I couldn't find a website of your own for {lead.name}, so {who}"
             f"{where} looking for {looking} may not be able to see your work "
             "before they call."
         )
@@ -192,7 +198,7 @@ def opener(lead: Lead) -> str:
         )
     elif s in (verify.NO_WEBSITE, verify.SOCIAL_ONLY):
         gap = (
-            f"but I couldn't find a website for {lead.name}, so homeowners{where} "
+            f"but I couldn't find a website for {lead.name}, so {who}{where} "
             f"looking for {looking} can't see your work before they call."
         )
     elif s == verify.BROKEN:
