@@ -45,7 +45,8 @@ _GENERIC = set(
     "company group enterprises solutions custom residential commercial llc inc "
     "and the of michigan mi repair repairs pro pros quality best top premier "
     "affordable reliable great lakes north south east west american midwest "
-    "brothers bros sons son family new metal design designs".split()
+    "brothers bros sons son family new metal design designs corp corporation "
+    "incorporated contractors construct".split()
 )
 _CLOSED = re.compile(
     r"permanently closed|closed permanently|out of business|no longer in business",
@@ -247,6 +248,39 @@ def _belongs(lead: Lead, page: Page) -> bool:
     return name_matches(lead.name, title, lead.city) and place
 
 
+def seo_style_name(name: str, city: str, state: str) -> bool:
+    """'Roofing Contractor Phoenix AZ'-style names (trade words + place only)
+    are typical of lead-generation sites rather than real businesses."""
+    place = f"{city} {state} {config_state_name(state)}".strip()
+    low = name.lower()
+    mentions_place = any(
+        re.search(rf"\b{re.escape(p.lower())}\b", low)
+        for p in (city, state, config_state_name(state))
+        if p and len(p) >= 2
+    )
+    toks = distinctive_tokens(name, place)
+    if mentions_place and not toks:
+        return True
+    # "Roofing Contractor Phoenix" listed in a suburb: only a big-city name left.
+    return (
+        bool(toks)
+        and all(t in _CITY_WORDS for t in toks)
+        and (len(toks) < len(re.findall(r"[a-z0-9]+", name.lower())))
+    )
+
+
+_CITY_WORDS = {
+    w
+    for c in config.US_CITIES + config.MI_CITIES
+    for w in re.findall(r"[a-z]+", c.split(",")[0].lower())
+    if len(w) >= 4
+}
+
+
+def config_state_name(code: str) -> str:
+    return config.US_STATES.get(code.upper(), "") if code else ""
+
+
 def domain_matches(name: str, domain: str, city: str = "") -> bool:
     """Could ``domain`` be the business's own? (name word in the domain label)"""
     if domain in config.DIRECTORY_DOMAINS or domain.endswith(".gov"):
@@ -352,6 +386,17 @@ def verify(lead: Lead) -> Lead:
     if listed:
         status, detail, final = check_site(listed, lead)
         lead.add_source(final or listed)
+        own = registrable_domain(listed)
+        if status in (BROKEN, PARKED, OUTDATED, FREE_SUBDOMAIN) and not (
+            domain_matches(lead.name, own, lead.city)
+            or any(h in own for h in config.FREE_SITE_HOSTS)
+        ):
+            # Never attribute a third-party or unrelated domain to the business.
+            status = NO_WEBSITE
+            detail = (
+                f"listed 'website' {own} does not look like the business's own "
+                "domain, so no website claim is made about it"
+            )
         if status in (ACTIVE, UNCHECKABLE):
             lead.website_status, lead.website_detail, lead.website_url = (
                 status,
@@ -365,6 +410,9 @@ def verify(lead: Lead) -> Lead:
             status, detail, final = check_site(other, lead)
         elif not completed:
             lead.evidence.append("replacement-site search incomplete")
+            if status in (NO_WEBSITE, SOCIAL_ONLY):
+                # Only the listing was checked: absence is not confirmed.
+                status = UNCONFIRMED
         lead.website_status, lead.website_detail, lead.website_url = (
             status,
             detail,

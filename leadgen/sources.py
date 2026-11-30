@@ -220,6 +220,13 @@ _OVERTURE_CATEGORY = {
 _DATED = "'Microsoft', 'Foursquare', 'Birdeye'"
 
 
+_GENERIC_CATS = {
+    "contractor",
+    "building_contractor",
+    "building_or_construction_service",
+}
+
+
 def _overture_release() -> str:
     rel = os.getenv("LEADGEN_OVERTURE_RELEASE")
     if rel:
@@ -306,6 +313,8 @@ def _from_overture(row: tuple, release: str) -> Lead | None:
         return None
     if off_target(name) or config.CHAINS.search(name):
         return None
+    if cat in _GENERIC_CATS and not (classify(name) or config.CORE_TRADE.search(name)):
+        return None  # catch-all category: the name must show a target trade
     state = (region or "").upper()
     if state not in config.US_STATES:
         state = config.state_from_zip(zip_ or "")

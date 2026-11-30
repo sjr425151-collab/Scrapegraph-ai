@@ -179,7 +179,7 @@ def opener(lead: Lead) -> str:
     s = lead.website_status
     if s == verify.UNCONFIRMED:
         gap = (
-            f"but I couldn't find a website listed for {lead.name}, so homeowners"
+            f"but I couldn't find a website of your own for {lead.name}, so homeowners"
             f"{where} looking for {looking} may not be able to see your work "
             "before they call."
         )
@@ -297,7 +297,12 @@ def to_ghl(lead: Lead) -> dict:
         "State": lead.state,
         "Postal Code": lead.zip,
         "Country": "US",
-        "Website": lead.website_url or lead.listed_website,
+        "Website": (
+            ""
+            if lead.website_status
+            in (verify.NO_WEBSITE, verify.SOCIAL_ONLY, verify.UNCONFIRMED)
+            else lead.website_url or lead.listed_website
+        ),
         "Tags": ",".join(
             [
                 "spotlight-leadgen",
@@ -383,6 +388,8 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
     fresh, keys = [], set()
     for c in candidates:
         if config.CHAINS.search(c.name) or is_seen(state, c, today):
+            continue
+        if verify.seo_style_name(c.name, c.city, c.state):
             continue
         if c.phone in suppressed or name_key(c.name) in suppressed:
             continue

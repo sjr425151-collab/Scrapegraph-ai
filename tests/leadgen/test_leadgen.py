@@ -330,3 +330,37 @@ def test_overture_row_mapping():
     assert "Microsoft" in lead.evidence[0]
     fake = row[:3] + (["+1 956-555-1234"],) + row[4:]
     assert sources._from_overture(fake, "x") is None
+
+
+def test_seo_style_names_and_generic_categories():
+    assert verify.seo_style_name("Roofing Contractor Phoenix AZ", "Phoenix", "AZ")
+    assert verify.seo_style_name(
+        "North Richland Hills Roofing Contractors", "North Richland Hills", "TX"
+    )
+    assert not verify.seo_style_name("Kowalski Roofing Phoenix", "Phoenix", "AZ")
+    assert verify.seo_style_name("Roofing Contractor Phoenix", "Queen Creek", "AZ")
+    assert not verify.seo_style_name("MidWest Construction Inc.", "Westland", "MI")
+    row = (
+        "x", "Logics Software", "contractor", ["+1 616-321-0100"], None, [], [],
+        "", "Holland", "49423", "MI", 42.7, -86.1, "2026-03-01", ["Microsoft"],
+    )  # fmt: skip
+    assert sources._from_overture(row, "r") is None
+
+
+def test_listed_directory_page_without_search_is_unconfirmed():
+    lead = make_lead(listed_website="https://www.homeadvisor.com/rated.Acme.1.html")
+    verify.verify(lead)
+    assert lead.website_status == verify.UNCONFIRMED
+
+
+def test_unrelated_listed_domain_is_not_attributed(monkeypatch):
+    monkeypatch.setattr(verify, "dns_status", lambda h: "nxdomain")
+    lead = make_lead(name="Hargraves Siding", listed_website="http://www.idfpr.com")
+    verify.verify(lead)
+    assert lead.website_status == verify.UNCONFIRMED
+    assert "does not look like" in lead.website_detail
+    own = make_lead(
+        name="Hargraves Siding", listed_website="http://hargravessiding.com"
+    )
+    verify.verify(own)
+    assert own.website_status == verify.BROKEN
