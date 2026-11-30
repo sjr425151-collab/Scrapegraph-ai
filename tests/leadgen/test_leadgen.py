@@ -1,0 +1,285 @@
+"""Offline tests for the Michigan lead engine (no network: I/O is stubbed).
+
+Run: pytest --noconftest -o addopts="" tests/leadgen
+"""
+
+import csv
+import datetime as dt
+
+import pytest
+
+from leadgen import net, pipeline, sources, verify
+from leadgen.lead import Lead, classify, name_key, off_target, phone_digits
+from leadgen.net import Page
+
+MODERN = (
+    '<html><head><meta name="viewport" content="width=device-width">'
+    "<title>Acme Roofing | Lansing MI</title></head><body>"
+    + "Roof replacement and repair in Lansing. " * 100
+    + "Call (517) 555-0100. &copy; 2026 Acme Roofing</body></html>"
+)
+OLD = (
+    "<html><head><title>Acme Roofing</title></head><body><font>Welcome</font>"
+    + "Quality roofing since 1990. " * 50
+    + "Copyright 2014 Acme Roofing <a href='mailto:acme@gmail.com'>email</a>"
+    "<a href='https://www.facebook.com/acmeroofingmi'>fb</a></body></html>"
+)
+
+
+def make_lead(**kw):
+    base = {
+        "name": "Acme Roofing LLC",
+        "phone": "5175550100",
+        "category": "Roofing Contractor",
+        "source": "test",
+        "source_id": "osm:node/1",
+        "city": "Lansing",
+    }
+    base.update(kw)
+    return Lead(**base)
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    """Default: DNS resolves, every fetch 404s, no search provider."""
+    net._cache.clear()
+    net.missed_queries.clear()
+    monkeypatch.setattr(verify, "dns_status", lambda host: "ok")
+    monkeypatch.setattr(verify, "plain_http_available", lambda: True)
+    monkeypatch.setattr(
+        verify, "fetch", lambda url, timeout=12: Page(url, url, 404, None, "")
+    )
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+
+
+def serve(monkeypatch, pages: dict):
+    """Serve fixed HTML by host substring; anything else is a dead connection."""
+
+    def fake(url, timeout=12):
+        for key, (status, html) in pages.items():
+            if key in url:
+                return Page(url, url, status, None, html)
+        return Page(url, url, None, "ConnectionError")
+
+    monkeypatch.setattr(verify, "fetch", fake)
+
+
+# ---------------------------------------------------------------- normalising
+
+
+def test_phone_and_names():
+    assert phone_digits("+1 (517) 555-0100") == "5175550100"
+    assert phone_digits("555-0100") == ""
+    assert name_key("The Acme Roofing, LLC") == name_key("acme roofing")
+    assert classify("Smith Roofing & Siding") == "Roofing Contractor"
+    assert classify("Lakeshore Exteriors") == "Siding & Exterior Contractor"
+    assert classify("Joe's Pizza") is None
+    assert off_target("Superior Glass Company") is True
+    assert off_target("Olson Cement Work & Construction") is False
+    assert off_target("Builders Supply Co") is True
+
+
+def test_osm_michigan_filter():
+    el = {
+        "type": "node",
+        "id": 7,
+        "lat": 42.7,
+        "lon": -84.5,
+        "tags": {"name": "Acme Roofing", "craft": "roofer", "phone": "+1 517 555 0100"},
+    }
+    lead = sources._from_osm(el, "osm:node/7")
+    assert lead and lead.category == "Roofing Contractor"
+    el["tags"]["addr:state"] = "OH"
+    assert sources._from_osm(el, "osm:node/7") is None
+    el["tags"].update(
+        {"addr:state": "", "phone": "+1 419 555 0100"}
+    )  # Toledo area code
+    assert sources._from_osm(el, "osm:node/7") is None
+
+
+# ---------------------------------------------------------------- site checks
+
+
+def test_check_site_statuses(monkeypatch):
+    assert verify.check_site("https://facebook.com/acme")[0] == verify.SOCIAL_ONLY
+    monkeypatch.setattr(verify, "dns_status", lambda h: "nxdomain")
+    status, detail, _ = verify.check_site("http://acmeroofing.com")
+    assert status == verify.BROKEN and "no longer resolves" in detail
+    monkeypatch.setattr(verify, "dns_status", lambda h: "ok")
+    assert verify.check_site("acme.com")[0] == verify.BROKEN  # fixture 404
+    serve(monkeypatch, {"acme.com": (503, "")})
+    assert "503" in verify.check_site("acme.com")[1]
+    serve(
+        monkeypatch,
+        {"acme.com": (200, "<p>This domain is for sale! Buy this domain.</p>")},
+    )
+    assert verify.check_site("acme.com")[0] == verify.PARKED
+    serve(monkeypatch, {"acme.com": (403, "")})
+    assert verify.check_site("acme.com")[0] == verify.UNVERIFIED  # never claim broken
+    serve(monkeypatch, {"acme.com": (200, MODERN)})
+    assert verify.check_site("acme.com")[0] == verify.ACTIVE
+
+
+def test_outdated_site_and_contact_extraction(monkeypatch):
+    serve(monkeypatch, {"acme.com": (200, OLD)})
+    lead = make_lead()
+    status, detail, _ = verify.check_site("https://acme.com", lead)
+    assert status == verify.OUTDATED
+    assert "mobile" in detail and "2014" in detail
+    assert lead.email == "acme@gmail.com"
+    assert lead.socials["Facebook"].startswith("https://www.facebook.com/acme")
+
+
+def test_unreachable_is_unverified_when_http_cannot_be_tested(monkeypatch):
+    monkeypatch.setattr(verify, "plain_http_available", lambda: False)
+    serve(monkeypatch, {})
+    assert verify.check_site("acme.com")[0] == verify.UNVERIFIED
+
+
+# ---------------------------------------------------------------- cross-reference
+
+
+def test_no_search_means_unverified():
+    lead = verify.verify(make_lead())
+    assert lead.website_status == verify.UNVERIFIED
+    assert net.missed_queries == [verify.name_query(lead)]
+
+
+def test_search_finds_existing_site(monkeypatch):
+    lead = make_lead()
+    net._cache[verify.name_query(lead).lower()] = [
+        {
+            "url": "https://www.acmeroofs.net/",
+            "title": "Acme Roofing - Lansing",
+            "snippet": "",
+        }
+    ]
+    serve(monkeypatch, {"acmeroofs.net": (200, MODERN)})
+    verify.verify(lead)
+    assert lead.website_status == verify.ACTIVE
+    assert lead.website_url.startswith("https://www.acmeroofs.net")
+
+
+def test_search_social_only(monkeypatch):
+    lead = make_lead()
+    net._cache[verify.name_query(lead).lower()] = [
+        {
+            "url": "https://www.facebook.com/acmeroofingmi",
+            "title": "Acme Roofing | Lansing MI",
+            "snippet": "",
+        },
+        {
+            "url": "https://www.yelp.com/biz/acme-roofing-lansing",
+            "title": "ACME ROOFING - Lansing MI - Yelp",
+            "snippet": "",
+        },
+        {"url": "https://otherroofing.com", "title": "Other Roofing Co", "snippet": ""},
+    ]
+    verify.verify(lead)
+    assert lead.website_status == verify.SOCIAL_ONLY
+    assert "Facebook" in lead.socials
+    assert any("yelp.com" in u for u in lead.source_urls)
+    assert pipeline.has_activity(lead)
+
+
+def test_guessed_domain_must_belong_to_business(monkeypatch):
+    lead = make_lead(name="Kowalski Roofing")
+    net._cache[verify.name_query(lead).lower()] = []
+    other = MODERN.replace("Acme", "Kowalski").replace("517) 555-0100", "616) 555-0199")
+    other = other.replace("Lansing", "Holland")
+    serve(monkeypatch, {"kowalski.com": (200, other)})
+    verify.verify(lead)  # namesake in another city with another phone
+    assert lead.website_status == verify.NO_WEBSITE
+
+
+# ---------------------------------------------------------------- scoring & export
+
+
+def test_score_and_opener_use_only_verified_facts():
+    lead = make_lead(website_status=verify.NO_WEBSITE, reviews=None, rating=None)
+    lead.score = pipeline.score(lead)
+    assert 0 <= lead.score <= 100
+    text = pipeline.opener(lead)
+    assert "star" not in text and "Acme Roofing LLC" in text
+    rich = make_lead(
+        website_status=verify.BROKEN,
+        website_detail="acme.com returns HTTP 404 (page not found)",
+        listed_website="https://acme.com",
+        reviews=42,
+        rating=4.8,
+    )
+    assert pipeline.score(rich) > lead.score
+    assert "4.8-star" in pipeline.opener(rich) and "acme.com" in pipeline.opener(rich)
+
+
+def test_dedup_and_ghl_csv(tmp_path):
+    today = dt.date(2026, 1, 1)
+    state = {"seen": {}}
+    lead = make_lead(website_status=verify.NO_WEBSITE, discovered="2026-01-01")
+    assert not pipeline.is_seen(state, lead, today)
+    pipeline.mark(state, lead, "delivered", today)
+    same_phone = make_lead(name="Acme Roof Co", source_id="gplace:x")
+    assert pipeline.is_seen(state, same_phone, today + dt.timedelta(days=400))
+    rejected = make_lead(
+        phone="2485550000", source_id="osm:node/9", name="Zed Builders"
+    )
+    pipeline.mark(state, rejected, "rejected", today)
+    assert pipeline.is_seen(state, rejected, today + dt.timedelta(days=5))
+    assert not pipeline.is_seen(state, rejected, today + dt.timedelta(days=90))
+
+    path = tmp_path / "out.csv"
+    pipeline.write_csv(str(path), [lead])
+    row = next(csv.DictReader(open(path, encoding="utf-8")))
+    assert row["Phone"] == "+15175550100"
+    assert row["Company Name"] == "Acme Roofing LLC" and row["State"] == "MI"
+    assert list(row) == pipeline.GHL_COLUMNS
+
+
+def test_third_party_pages_are_mentions_not_websites(monkeypatch):
+    lead = make_lead(name="Northstarr Builders LLC", city="Flint", phone="8103330069")
+    net._cache[verify.name_query(lead).lower()] = [
+        {
+            "url": "https://patch.com/michigan/flint/business/listing/1/northstarr-builders-llc",
+            "title": "northstarr builders llc",
+            "snippet": "",
+        },
+        {
+            "url": "https://www.google.com/",
+            "title": "Northstarr Builders",
+            "snippet": "",
+        },
+    ]
+    serve(
+        monkeypatch,
+        {"patch.com": (200, "<title>Northstarr Builders LLC Flint</title>")},
+    )
+    verify.verify(lead)
+    assert lead.website_status == verify.NO_WEBSITE
+    assert "listed on patch.com" in lead.evidence
+    assert not any("google.com" in u for u in lead.source_urls)
+
+
+def test_generic_words_do_not_match_category_pages():
+    assert not verify.name_matches(
+        "Mr. Repair Roofing", "Compare Quotes from Roof Repair & Replacement Pros"
+    )
+    assert verify.distinctive_tokens(
+        "Roof Giant Sterling Heights", "Sterling Heights"
+    ) == ["giant"]
+
+
+def test_redirect_to_search_engine_is_broken(monkeypatch):
+    monkeypatch.setattr(
+        verify,
+        "fetch",
+        lambda url, timeout=12: Page(url, "https://www.google.com/", 200, None, MODERN),
+    )
+    status, detail, _ = verify.check_site("https://debuckconstruction.com/")
+    assert status == verify.BROKEN and "google.com" in detail
+
+
+def test_location_suffix_dropped_for_domain_probes():
+    assert "roofgiant.com" in verify.guess_domains(
+        "Roof Giant Sterling Heights", "Sterling Heights"
+    )

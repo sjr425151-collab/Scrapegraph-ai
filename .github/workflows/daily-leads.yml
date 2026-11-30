@@ -1,0 +1,85 @@
+name: Daily Michigan contractor leads
+
+on:
+  schedule:
+    # 11:17 UTC = 6:17 AM EST / 7:17 AM EDT. A run takes 10-45 min, leaving
+    # headroom for GitHub's scheduling delays before the 9:00 AM ET deadline.
+    - cron: "17 11 * * *"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Number of leads to deliver"
+        default: "50"
+
+concurrency:
+  group: daily-leads
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  leads:
+    # Off until activated: set repository variable LEADGEN_ENABLED=true
+    # (in a PRIVATE repository - artifacts and caches hold lead data).
+    if: vars.LEADGEN_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install "requests>=2.31" "beautifulsoup4>=4.12"
+
+      # Persistent dedup memory + search cache across runs.
+      - name: Restore lead state
+        uses: actions/cache/restore@v4
+        with:
+          path: leadgen_data
+          key: leadgen-state-${{ github.run_id }}
+          restore-keys: leadgen-state-
+
+      # First run only: start from a committed seed (state.json,
+      # search_cache.json, suppress.txt) so earlier leads are not re-delivered.
+      - name: Seed state
+        run: |
+          if [ ! -f leadgen_data/state.json ] && [ -d leadgen_seed ]; then
+            mkdir -p leadgen_data && cp -n leadgen_seed/* leadgen_data/
+          fi
+          if [ -f leadgen_seed/suppress.txt ]; then cp leadgen_seed/suppress.txt leadgen_data/; fi
+
+      - name: Find, verify and rank leads
+        env:
+          LEADGEN_DAILY_TARGET: ${{ inputs.target || vars.LEADGEN_DAILY_TARGET || '50' }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          BRAVE_API_KEY: ${{ secrets.BRAVE_API_KEY }}
+        shell: bash
+        run: python -m leadgen | tee run.out
+
+      - name: Save lead state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: leadgen_data
+          key: leadgen-state-${{ github.run_id }}
+
+      - name: Upload CSV
+        uses: actions/upload-artifact@v4
+        with:
+          name: michigan-leads-${{ github.run_id }}
+          path: |
+            leadgen_output/*.csv
+            leadgen_data/all_leads.csv
+            leadgen_data/state.json
+          retention-days: 90
+
+      - name: Email CSV (optional)
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          LEADGEN_EMAIL_TO: ${{ vars.LEADGEN_EMAIL_TO }}
+          LEADGEN_EMAIL_FROM: ${{ vars.LEADGEN_EMAIL_FROM }}
+        run: python -m leadgen.deliver "$(tail -n 1 run.out)"

@@ -195,3 +195,8 @@ dev.ipynb
 
 # CodeBeaver reports and artifacts
 .codebeaver
+
+# Spotlight lead engine output (contains lead data; never commit)
+leadgen_data/
+leadgen_output/
+leadgen_seed/
