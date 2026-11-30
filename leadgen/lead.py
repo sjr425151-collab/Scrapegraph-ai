@@ -18,7 +18,9 @@ def phone_digits(raw: str) -> str:
     d = re.sub(r"\D", "", raw or "")
     if len(d) == 11 and d.startswith("1"):
         d = d[1:]
-    return d if len(d) == 10 else ""
+    if len(d) != 10 or d[3:6] == "555" or d[0] in "01":
+        return ""  # not a dialable US number (555 numbers are fictional)
+    return d
 
 
 def phone_display(digits: str) -> str:
@@ -65,6 +67,7 @@ class Lead:
     rating: Optional[float] = None
     reviews: Optional[int] = None
     business_status: str = ""
+    last_activity: str = ""  # ISO date of the newest activity signal
     lat: Optional[float] = None
     lon: Optional[float] = None
     socials: dict = field(default_factory=dict)

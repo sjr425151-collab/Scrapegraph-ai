@@ -13,6 +13,15 @@ Every field comes from a source or a check, and the URLs it relied on are listed
      `GOOGLE_MAPS_API_KEY`). It walks a persistent city × trade cursor, so each
      day covers new ground. Calls are capped by `LEADGEN_GOOGLE_MAX_CALLS`
      (default 30/day).
+   - **Overture Maps Places** (free, open data). It is read from Overture's
+     public S3 bucket with DuckDB (`pip install duckdb`), and contributes
+     hundreds of thousands of US contractor listings with phones, websites
+     and socials. Rules:
+     - Chains: anything Overture links to a Wikidata brand is excluded.
+     - Status: only places marked open are kept.
+     - Recency: only per-record dates from Microsoft, Foursquare and Birdeye
+       count. Meta, BrightQuery and Overture records all carry one bulk
+       refresh date, so those dates are ignored.
    - **OpenStreetMap** via Overpass (free, ODbL).
    - Michigan only. Must have a phone number. National chains and off-target
      trades are dropped.
@@ -57,6 +66,26 @@ Every field comes from a source or a check, and the URLs it relied on are listed
      ranked.
    - `leadgen_data/all_leads.csv`: a cumulative copy of every delivered lead.
 
+## Volume mode (`LEADGEN_STRICT=0`)
+
+For maximum volume, e.g. `LEADGEN_REGION=US LEADGEN_STRICT=0 python -m leadgen --target 500`:
+
+- **Accepted website statuses:** in addition to the strict ones,
+  - *No website listed (unconfirmed)*: nothing in the listing and nothing on
+    the name-based domains, but no web search was run;
+  - *Website not checkable*: the site blocked the check or did not answer.
+- **Recent activity required instead of independent presence evidence.** At
+  least one dated signal inside `LEADGEN_RECENT_MONTHS`:
+  - the OpenStreetMap listing was edited or confirmed;
+  - the business's own site shows a current copyright year;
+  - Google lists the business as operational.
+- **Phone number** is still required.
+- **Review cap:** businesses with `LEADGEN_MAX_REVIEWS` or more Google reviews
+  are skipped. When the count is unknown (OpenStreetMap), the lead passes.
+- **Run length:** stops as soon as `--target` leads qualify.
+- **Nationwide data:** OpenStreetMap is fetched in about 140 tiles and cached
+  for `LEADGEN_OSM_CACHE_DAYS`.
+
 ## GoHighLevel import
 
 Contacts → Import → upload the CSV. These columns map automatically:
@@ -80,6 +109,11 @@ Source URLs, Discovery Date and Lead ID.
 | `GOOGLE_MAPS_API_KEY` | Enables Google Places discovery, ratings and profile links (strongly recommended) |
 | `SERPER_API_KEY` or `BRAVE_API_KEY` | Search API for cross-referencing (required for automated no-website verification) |
 | `LEADGEN_DAILY_TARGET` | Leads per run (default 50) |
+| `LEADGEN_SOURCES` | Comma-separated discovery sources (default `google,overture,osm`) |
+| `LEADGEN_REGION` | `MI` (default) or `US` for nationwide discovery |
+| `LEADGEN_STRICT` | `1` (default): full cross-checking. `0`: volume mode (see below) |
+| `LEADGEN_MAX_REVIEWS` | Skip businesses with this many Google reviews or more (default 300) |
+| `LEADGEN_RECENT_MONTHS` | Volume-mode recency window (default 24) |
 | `LEADGEN_GOOGLE_MAX_CALLS` | Places requests per run (default 30) |
 | `RESEND_API_KEY`, `LEADGEN_EMAIL_TO`, `LEADGEN_EMAIL_FROM` | Optional: email the CSV to your team (`python -m leadgen.deliver <csv>`) |
 

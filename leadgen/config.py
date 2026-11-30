@@ -11,6 +11,22 @@ GOOGLE_MAX_CALLS = int(os.getenv("LEADGEN_GOOGLE_MAX_CALLS", "30"))
 SEARCH_INTERVAL = float(os.getenv("LEADGEN_SEARCH_INTERVAL", "4"))
 # Rejected candidates are re-checked after this many days.
 RECHECK_DAYS = int(os.getenv("LEADGEN_RECHECK_DAYS", "60"))
+# "MI" (default) or "US" for nationwide discovery.
+REGION = os.getenv("LEADGEN_REGION", "MI").upper()
+# Strict = every "no website" claim cross-checked by web search and some
+# independent presence evidence required. Volume (LEADGEN_STRICT=0) accepts
+# unconfirmed/uncheckable website statuses but requires recent activity.
+STRICT = os.getenv("LEADGEN_STRICT", "1") not in ("0", "false", "no")
+# Leads with this many Google reviews or more are skipped (when known).
+MAX_REVIEWS = int(os.getenv("LEADGEN_MAX_REVIEWS", "300"))
+# "Recent activity" window in months.
+RECENT_MONTHS = int(os.getenv("LEADGEN_RECENT_MONTHS", "24"))
+# Reuse the nationwide OpenStreetMap pull for this many days.
+OSM_CACHE_DAYS = int(os.getenv("LEADGEN_OSM_CACHE_DAYS", "7"))
+# Max reverse-geocoding lookups (Nominatim, 1/s) per run in volume mode.
+GEOCODE_MAX = int(os.getenv("LEADGEN_GEOCODE_MAX", "600"))
+# Discovery sources to use (comma-separated): google, overture, osm.
+SOURCES = set(os.getenv("LEADGEN_SOURCES", "google,overture,osm").split(","))
 DATA_DIR = os.getenv("LEADGEN_DATA_DIR", "leadgen_data")
 OUTPUT_DIR = os.getenv("LEADGEN_OUTPUT_DIR", "leadgen_output")
 
@@ -86,7 +102,8 @@ EXCLUDE_NAME = re.compile(
     r"supply|supplies|lumber|hardware|association|rooftop|pizza|\bbar\b|grill|"
     r"church|school|rental|equipment|architect|engineering|realty|real estate|"
     r"insurance|bank|staffing|\bunion\b|local \d+|apartment|museum|park\b|"
-    r"distribut|wholesale|store|outlet|academy|college|university",
+    r"distribut|wholesale|store|outlet|academy|college|university|estates|"
+    r"subdivision|condo|container|storage|rentals|homeowners assoc|\bhoa\b",
     re.I,
 )
 # Specialty trades outside the target list, unless the name also claims a
@@ -94,7 +111,8 @@ EXCLUDE_NAME = re.compile(
 SPECIALTY = re.compile(
     r"glass|garage door|excavat|cement|ready mix|concrete|weld|millwork|masonry|"
     r"paving|asphalt|plumb|electric|hvac|heating|septic|landscap|tree service|"
-    r"fence|blind|drapery|dressers|cabinet|flooring|carpet|pool|demolition",
+    r"fence|blind|drapery|dressers|cabinet|flooring|carpet|pool|demolition|"
+    r"parking lot|sealcoat|striping|drywall|^villages? of",
     re.I,
 )
 CORE_TRADE = re.compile(
@@ -170,3 +188,100 @@ PARKED_MARKERS = re.compile(
     r"coming soon)|future home of",
     re.I,
 )
+
+
+# ------------------------------------------------------------- nationwide
+US_STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
+    "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
+    "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii",
+    "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
+    "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland",
+    "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi",
+    "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
+    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York",
+    "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma",
+    "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island",
+    "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas",
+    "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
+    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+}  # fmt: skip
+STATE_BY_NAME = {v.lower(): k for k, v in US_STATES.items()}
+
+# First three ZIP digits -> state (inclusive ranges; USPS sectional centers).
+_ZIP3 = [
+    (10, 27, "MA"), (28, 29, "RI"), (30, 38, "NH"), (39, 49, "ME"), (50, 59, "VT"),
+    (60, 69, "CT"), (70, 89, "NJ"), (100, 149, "NY"), (150, 196, "PA"),
+    (197, 199, "DE"), (200, 205, "DC"), (206, 219, "MD"), (220, 246, "VA"),
+    (247, 268, "WV"), (270, 289, "NC"), (290, 299, "SC"), (300, 319, "GA"),
+    (320, 349, "FL"), (350, 369, "AL"), (370, 385, "TN"), (386, 397, "MS"),
+    (398, 399, "GA"), (400, 427, "KY"), (430, 459, "OH"), (460, 479, "IN"),
+    (480, 499, "MI"), (500, 528, "IA"), (530, 549, "WI"), (550, 567, "MN"),
+    (570, 577, "SD"), (580, 588, "ND"), (590, 599, "MT"), (600, 629, "IL"),
+    (630, 658, "MO"), (660, 679, "KS"), (680, 693, "NE"), (700, 714, "LA"),
+    (716, 729, "AR"), (730, 749, "OK"), (750, 799, "TX"), (800, 816, "CO"),
+    (820, 831, "WY"), (832, 838, "ID"), (840, 847, "UT"), (850, 865, "AZ"),
+    (870, 884, "NM"), (885, 885, "TX"), (889, 898, "NV"), (900, 961, "CA"),
+    (967, 968, "HI"), (970, 979, "OR"), (980, 994, "WA"), (995, 999, "AK"),
+]  # fmt: skip
+
+
+def state_from_zip(zip_code: str) -> str:
+    z = re.sub(r"\D", "", zip_code or "")
+    if len(z) != 5:
+        return ""
+    z3 = int(z[:3])
+    for lo, hi, st in _ZIP3:
+        if lo <= z3 <= hi:
+            return st
+    return ""
+
+
+# Canadian area codes share +1 with the US; exclude them nationwide.
+CANADA_AREA_CODES = set(
+    "204 226 236 249 250 257 263 289 306 343 354 365 367 368 382 387 403 416 418 "
+    "428 431 437 438 450 460 468 474 506 514 519 548 579 581 584 587 604 613 639 "
+    "647 672 683 705 709 742 753 778 780 782 807 819 825 867 873 879 902 905".split()
+)
+
+
+def us_tiles() -> list[tuple[float, float, float, float]]:
+    """(S, W, N, E) tiles covering the 50 states for Overpass queries."""
+    tiles = [
+        (lat, lon, lat + 3, lon + 4)
+        for lat in range(24, 50, 3)
+        for lon in range(-125, -66, 4)
+    ]
+    tiles += [(51, -170, 61, -150), (51, -150, 61, -129), (61, -170, 72, -140)]
+    tiles += [(18.5, -161, 22.5, -154)]  # Hawaii
+    return tiles
+
+
+# Google Places discovery cities for nationwide mode (largest metros).
+US_CITIES = [
+    "New York, NY", "Los Angeles, CA", "Chicago, IL", "Houston, TX", "Phoenix, AZ",
+    "Philadelphia, PA", "San Antonio, TX", "San Diego, CA", "Dallas, TX",
+    "Jacksonville, FL", "Austin, TX", "Fort Worth, TX", "San Jose, CA",
+    "Columbus, OH", "Charlotte, NC", "Indianapolis, IN", "Seattle, WA",
+    "Denver, CO", "Washington, DC", "Nashville, TN", "Oklahoma City, OK",
+    "El Paso, TX", "Boston, MA", "Portland, OR", "Las Vegas, NV", "Detroit, MI",
+    "Memphis, TN", "Louisville, KY", "Baltimore, MD", "Milwaukee, WI",
+    "Albuquerque, NM", "Tucson, AZ", "Fresno, CA", "Sacramento, CA", "Mesa, AZ",
+    "Kansas City, MO", "Atlanta, GA", "Omaha, NE", "Colorado Springs, CO",
+    "Raleigh, NC", "Virginia Beach, VA", "Miami, FL", "Minneapolis, MN",
+    "Tulsa, OK", "Tampa, FL", "New Orleans, LA", "Wichita, KS", "Cleveland, OH",
+    "Bakersfield, CA", "Aurora, CO", "Honolulu, HI", "Lexington, KY",
+    "Corpus Christi, TX", "Riverside, CA", "St. Louis, MO", "Pittsburgh, PA",
+    "Cincinnati, OH", "Anchorage, AK", "Greensboro, NC", "Lincoln, NE",
+    "Orlando, FL", "Toledo, OH", "Fort Wayne, IN", "St. Petersburg, FL",
+    "Buffalo, NY", "Madison, WI", "Lubbock, TX", "Reno, NV", "Boise, ID",
+    "Richmond, VA", "Spokane, WA", "Des Moines, IA", "Birmingham, AL",
+    "Rochester, NY", "Grand Rapids, MI", "Salt Lake City, UT", "Little Rock, AR",
+    "Knoxville, TN", "Chattanooga, TN", "Columbia, SC", "Charleston, SC",
+    "Jackson, MS", "Baton Rouge, LA", "Shreveport, LA", "Savannah, GA",
+    "Tallahassee, FL", "Huntsville, AL", "Providence, RI", "Hartford, CT",
+    "Manchester, NH", "Portland, ME", "Burlington, VT", "Wilmington, DE",
+    "Charleston, WV", "Sioux Falls, SD", "Fargo, ND", "Billings, MT",
+    "Cheyenne, WY", "Springfield, MO", "Akron, OH", "Dayton, OH", "Syracuse, NY",
+    "Allentown, PA", "Fayetteville, AR", "Pensacola, FL", "Mobile, AL",
+]  # fmt: skip

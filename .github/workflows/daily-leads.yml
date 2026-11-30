@@ -1,4 +1,4 @@
-name: Daily Michigan contractor leads
+name: Daily contractor leads
 
 on:
   schedule:
@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - run: pip install "requests>=2.31" "beautifulsoup4>=4.12"
+      - run: pip install "requests>=2.31" "beautifulsoup4>=4.12" "duckdb>=1.1"
 
       # Persistent dedup memory + search cache across runs.
       - name: Restore lead state
@@ -54,6 +54,10 @@ jobs:
       - name: Find, verify and rank leads
         env:
           LEADGEN_DAILY_TARGET: ${{ inputs.target || vars.LEADGEN_DAILY_TARGET || '50' }}
+          LEADGEN_REGION: ${{ vars.LEADGEN_REGION || 'MI' }}
+          LEADGEN_STRICT: ${{ vars.LEADGEN_STRICT || '1' }}
+          LEADGEN_MAX_REVIEWS: ${{ vars.LEADGEN_MAX_REVIEWS || '300' }}
+          LEADGEN_SOURCES: ${{ vars.LEADGEN_SOURCES || 'google,overture,osm' }}
           GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
           SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
           BRAVE_API_KEY: ${{ secrets.BRAVE_API_KEY }}

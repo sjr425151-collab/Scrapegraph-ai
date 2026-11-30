@@ -31,8 +31,12 @@ PARKED = "Website parked/placeholder"
 FREE_SUBDOMAIN = "Free builder page only"
 OUTDATED = "Website outdated"
 ACTIVE = "Active modern website"
-UNVERIFIED = "Unverified"
+UNCHECKABLE = "Website not checkable"  # site exists but blocked/unreachable
+UNCONFIRMED = "No website listed (unconfirmed)"  # no search ran to confirm
+UNVERIFIED = UNCHECKABLE  # backwards-compatible name
 QUALIFYING = {NO_WEBSITE, SOCIAL_ONLY, BROKEN, PARKED, FREE_SUBDOMAIN, OUTDATED}
+# Volume mode also accepts these (clearly labelled) statuses.
+QUALIFYING_VOLUME = QUALIFYING | {UNCONFIRMED, UNCHECKABLE}
 
 _GENERIC = set(
     "roofing roof roofers construction contracting contractor contractors builders "
@@ -82,6 +86,15 @@ def visible_text(html: str) -> str:
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
     return soup.get_text(" ", strip=True)
+
+
+def copyright_year(html: str) -> int:
+    """Newest year in a copyright notice, 0 if none."""
+    years = re.findall(
+        r"(?:©|&copy;|copyright)\s*(?:[^<\d]{0,20})?(?:\d{4}\s*[-–]\s*)?((?:19|20)\d\d)",
+        html.lower(),
+    )
+    return max((int(y) for y in years), default=0)
 
 
 def outdated_signals(html: str, final_url: str, https_ok: bool) -> list[str]:
@@ -206,6 +219,10 @@ def check_site(url: str, lead: Lead | None = None) -> tuple[str, str, str]:
         return PARKED, f"{host} serves an empty page", final
     if lead is not None:
         extract_contacts(lead, page.text, fdom)
+        year = copyright_year(page.text)
+        if year and year >= dt.date.today().year - 1:
+            lead.evidence.append(f"website copyright {year}")
+            lead.last_activity = max(lead.last_activity, f"{year}-01-01")
     signals = outdated_signals(page.text, final, https_ok)
     if signals and (signals[0].startswith("not mobile") or len(signals) >= 2):
         return OUTDATED, f"{host}: " + "; ".join(signals), final
@@ -335,7 +352,7 @@ def verify(lead: Lead) -> Lead:
     if listed:
         status, detail, final = check_site(listed, lead)
         lead.add_source(final or listed)
-        if status in (ACTIVE, UNVERIFIED):
+        if status in (ACTIVE, UNCHECKABLE):
             lead.website_status, lead.website_detail, lead.website_url = (
                 status,
                 detail,
@@ -364,8 +381,12 @@ def verify(lead: Lead) -> Lead:
             final,
         )
     elif not completed:
-        lead.website_status = UNVERIFIED
-        lead.website_detail = "web search unavailable; cannot confirm absence of site"
+        lead.website_status = UNCONFIRMED
+        lead.website_detail = (
+            "no website in the listing"
+            + (f" or on {'; '.join(checks)}" if checks else "")
+            + "; web search not run, so absence is not fully confirmed"
+        )
     elif lead.socials:
         lead.website_status = SOCIAL_ONLY
         lead.website_detail = (

@@ -44,6 +44,8 @@ def is_seen(state: dict, lead: Lead, today: dt.date) -> bool:
             continue
         if rec["status"] == "delivered":
             return True
+        if not config.STRICT and rec["status"] != "rejected":
+            continue  # volume mode re-tries leads strict mode found too weak
         age = (today - dt.date.fromisoformat(rec["date"])).days
         if age < config.RECHECK_DAYS:
             return True
@@ -78,6 +80,8 @@ _STATUS_POINTS = {
     verify.PARKED: 40,
     verify.FREE_SUBDOMAIN: 35,
     verify.OUTDATED: 30,
+    verify.UNCONFIRMED: 35,
+    verify.UNCHECKABLE: 10,
 }
 
 
@@ -173,7 +177,18 @@ def opener(lead: Lead) -> str:
     host = (urlparse(url).hostname or "").removeprefix("www.") if url else ""
     detail = lead.website_detail.split(": ", 1)[-1]
     s = lead.website_status
-    if s in (verify.NO_WEBSITE, verify.SOCIAL_ONLY):
+    if s == verify.UNCONFIRMED:
+        gap = (
+            f"but I couldn't find a website listed for {lead.name}, so homeowners"
+            f"{where} looking for {looking} may not be able to see your work "
+            "before they call."
+        )
+    elif s == verify.UNCHECKABLE:
+        gap = (
+            "and I wanted to ask how well your website is turning visitors"
+            f"{where} into calls."
+        )
+    elif s in (verify.NO_WEBSITE, verify.SOCIAL_ONLY):
         gap = (
             f"but I couldn't find a website for {lead.name}, so homeowners{where} "
             f"looking for {looking} can't see your work before they call."
@@ -204,10 +219,17 @@ def opener(lead: Lead) -> str:
 _last_geo = [0.0]
 
 
-def fill_location(lead: Lead) -> None:
-    """Fill missing city/ZIP from coordinates via Nominatim (<=1 req/s)."""
-    if (lead.city and lead.zip) or lead.lat is None:
-        return
+def in_region(state: str) -> bool:
+    if state == "XX":
+        return False
+    return config.REGION == "US" or state == config.REGION
+
+
+def fill_location(lead: Lead) -> bool:
+    """Fill missing city/ZIP/state from coordinates via Nominatim (<=1 req/s).
+    Returns True if a lookup was made."""
+    if (lead.city and lead.zip and lead.state) or lead.lat is None:
+        return False
     wait = 1.1 - (time.time() - _last_geo[0])
     if wait > 0:
         time.sleep(wait)
@@ -220,12 +242,17 @@ def fill_location(lead: Lead) -> None:
         )
         addr = r.json().get("address", {})
     except Exception:  # noqa: BLE001 - best effort enrichment
-        return
+        return True
     finally:
         _last_geo[0] = time.time()
-    if addr.get("state") and addr["state"] != "Michigan":
-        lead.state = ""  # caller drops non-Michigan leads
-        return
+    if addr.get("country_code") and addr["country_code"] != "us":
+        lead.state = "XX"  # not in the US: caller drops it
+        return True
+    iso = addr.get("ISO3166-2-lvl4", "")
+    if iso.startswith("US-"):
+        if lead.state and lead.state != iso[3:]:
+            log.info("state mismatch for %s: %s vs %s", lead.name, lead.state, iso)
+        lead.state = lead.state or iso[3:]
     lead.city = lead.city or (
         addr.get("city")
         or addr.get("town")
@@ -234,6 +261,7 @@ def fill_location(lead: Lead) -> None:
         or ""
     )
     lead.zip = lead.zip or (addr.get("postcode") or "")[:5]
+    return True
 
 
 # ------------------------------------------------------------------ export
@@ -266,16 +294,16 @@ def to_ghl(lead: Lead) -> dict:
         "Email": lead.email,
         "Address": lead.address,
         "City": lead.city,
-        "State": "MI",
+        "State": lead.state,
         "Postal Code": lead.zip,
         "Country": "US",
         "Website": lead.website_url or lead.listed_website,
         "Tags": ",".join(
             [
                 "spotlight-leadgen",
-                "michigan",
+                (lead.state or "us").lower(),
                 tag,
-                lead.website_status.lower().replace(" ", "-").replace("/", "-"),
+                re.sub(r"[^a-z]+", "-", lead.website_status.lower()).strip("-"),
             ]
         ),
         "Source": f"Spotlight Leadgen ({lead.source})",
@@ -312,6 +340,24 @@ def write_csv(path: str, leads: list[Lead], append: bool = False) -> None:
 # ------------------------------------------------------------------ run
 
 
+def has_recent_activity(lead: Lead, today: dt.date) -> bool:
+    """Volume-mode rule: a dated activity signal within RECENT_MONTHS."""
+    if any(e.startswith("CLOSED") for e in lead.evidence):
+        return False
+    cutoff = today - dt.timedelta(days=round(config.RECENT_MONTHS * 30.44))
+    return lead.last_activity >= cutoff.isoformat()
+
+
+def qualifies(lead: Lead, today: dt.date) -> bool:
+    if lead.reviews is not None and lead.reviews >= config.MAX_REVIEWS:
+        return False
+    if config.STRICT:
+        return lead.website_status in verify.QUALIFYING and has_activity(lead)
+    return lead.website_status in verify.QUALIFYING_VOLUME and has_recent_activity(
+        lead, today
+    )
+
+
 def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
     today = dt.date.today()
     state_path = os.path.join(data_dir, "state.json")
@@ -320,11 +366,20 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
     if not net.search_provider():
         log.warning(
             "No SERPER_API_KEY/BRAVE_API_KEY: only cached searches are used; "
-            "no-website claims without a cached search stay unverified."
+            "no-website claims without a cached search stay unconfirmed."
         )
+    log.info("region=%s strict=%s target=%d", config.REGION, config.STRICT, target)
 
     suppressed = load_suppression(os.path.join(data_dir, "suppress.txt"))
-    candidates = sources.google_candidates(state) + sources.osm_candidates()
+    cutoff = (
+        today - dt.timedelta(days=round(config.RECENT_MONTHS * 30.44))
+    ).isoformat()
+    use = config.SOURCES
+    candidates = sources.google_candidates(state) if "google" in use else []
+    if "overture" in use:
+        candidates += sources.overture_candidates(max(2000, target * 12), cutoff)
+    if "osm" in use:
+        candidates += sources.osm_candidates(data_dir)
     fresh, keys = [], set()
     for c in candidates:
         if config.CHAINS.search(c.name) or is_seen(state, c, today):
@@ -333,18 +388,29 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
             continue
         if any(k in keys for k in c.keys):
             continue  # duplicate across sources within this run
+        if not config.STRICT and not c.listed_website and c.last_activity < cutoff:
+            continue  # volume mode: no way left to show recent activity
         keys.update(c.keys)
         fresh.append(c)
-    # Most promising first: reviewed Google listings without a site.
-    fresh.sort(key=lambda c: (bool(c.listed_website), -(c.reviews or 0)))
+    # Most promising first: recent activity, then no site, then reviews.
+    fresh.sort(
+        key=lambda c: (
+            c.last_activity < cutoff,
+            bool(c.listed_website),
+            -(c.reviews or 0),
+        )
+    )
     log.info("%d new candidates to verify (target %d)", len(fresh), target)
-    # Know the city before cross-referencing, so a same-name business
-    # elsewhere is never mistaken for this one.
-    for c in fresh:
-        fill_location(c)
-    fresh = [c for c in fresh if c.state == "MI"]
+    if config.STRICT:
+        # Know the city before cross-referencing, so a same-name business
+        # elsewhere is never mistaken for this one.
+        for c in fresh:
+            fill_location(c)
+        fresh = [c for c in fresh if in_region(c.state)]
 
     qualified: list[Lead] = []
+    good = 0  # qualified leads with a substantive website finding
+    stop_at = target * (1.5 if config.STRICT else 1)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(verify.verify, c): c for c in fresh}
         for fut in as_completed(futures):
@@ -354,26 +420,32 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
             except Exception as e:  # noqa: BLE001 - one bad site must not kill the run
                 log.warning("verify failed for %s: %s", lead.name, e)
                 continue
-            ok = lead.website_status in verify.QUALIFYING and has_activity(lead)
-            if lead.website_status != verify.UNVERIFIED:
-                mark(state, lead, "pending" if ok else "rejected", today)
+            ok = qualifies(lead, today)
+            if ok:
+                mark(state, lead, "pending", today)
+            elif lead.website_status == verify.ACTIVE:
+                mark(state, lead, "rejected", today)  # has a modern site
+            elif lead.website_status not in (verify.UNCHECKABLE, verify.UNCONFIRMED):
+                mark(state, lead, "weak", today)
             log.info(
-                "%-45s %-26s %s",
+                "%-45s %-32s %s",
                 lead.name[:45],
                 lead.website_status,
                 "QUALIFIED" if ok else "",
             )
             if ok:
                 qualified.append(lead)
-            if len(qualified) >= target * 1.5:
+                good += lead.website_status != verify.UNCHECKABLE
+            if good >= stop_at:
                 for f in futures:
                     f.cancel()
                 break
 
-    final = []
+    final, lookups = [], 0
     for lead in qualified:
-        fill_location(lead)
-        if lead.state != "MI":
+        if lookups < config.GEOCODE_MAX:
+            lookups += fill_location(lead)
+        if not in_region(lead.state):
             mark(state, lead, "rejected", today)
             continue
         lead.discovered = today.isoformat()
@@ -388,7 +460,8 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
     for lead in final:
         mark(state, lead, "delivered", today)
 
-    out = os.path.join(out_dir, f"michigan_contractor_leads_{today.isoformat()}.csv")
+    region = "michigan" if config.REGION == "MI" else config.REGION.lower()
+    out = os.path.join(out_dir, f"{region}_contractor_leads_{today.isoformat()}.csv")
     write_csv(out, final)
     write_csv(os.path.join(data_dir, "all_leads.csv"), final, append=True)
     save_state(state_path, state)
@@ -396,7 +469,7 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
     needed = os.path.join(data_dir, "search_needed.txt")
     if os.path.exists(needed):
         os.remove(needed)
-    if net.missed_queries:
+    if net.missed_queries and config.STRICT:
         with open(needed, "w", encoding="utf-8") as f:
             f.write("\n".join(dict.fromkeys(net.missed_queries)) + "\n")
         log.info(
@@ -407,11 +480,11 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Michigan contractor lead engine")
+    p = argparse.ArgumentParser(description="Contractor lead engine")
     p.add_argument("--target", type=int, default=config.DAILY_TARGET)
     p.add_argument("--data-dir", default=config.DATA_DIR)
     p.add_argument("--out-dir", default=config.OUTPUT_DIR)
-    p.add_argument("--workers", type=int, default=6)
+    p.add_argument("--workers", type=int, default=6 if config.STRICT else 16)
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     print(run(a.target, a.data_dir, a.out_dir, a.workers))

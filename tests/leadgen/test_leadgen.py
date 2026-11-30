@@ -16,7 +16,7 @@ MODERN = (
     '<html><head><meta name="viewport" content="width=device-width">'
     "<title>Acme Roofing | Lansing MI</title></head><body>"
     + "Roof replacement and repair in Lansing. " * 100
-    + "Call (517) 555-0100. &copy; 2026 Acme Roofing</body></html>"
+    + "Call (517) 321-0100. &copy; 2026 Acme Roofing</body></html>"
 )
 OLD = (
     "<html><head><title>Acme Roofing</title></head><body><font>Welcome</font>"
@@ -29,7 +29,7 @@ OLD = (
 def make_lead(**kw):
     base = {
         "name": "Acme Roofing LLC",
-        "phone": "5175550100",
+        "phone": "5173210100",
         "category": "Roofing Contractor",
         "source": "test",
         "source_id": "osm:node/1",
@@ -69,8 +69,9 @@ def serve(monkeypatch, pages: dict):
 
 
 def test_phone_and_names():
-    assert phone_digits("+1 (517) 555-0100") == "5175550100"
-    assert phone_digits("555-0100") == ""
+    assert phone_digits("+1 (517) 321-0100") == "5173210100"
+    assert phone_digits("321-0100") == ""
+    assert phone_digits("(956) 555-1234") == ""  # fictional 555 number
     assert name_key("The Acme Roofing, LLC") == name_key("acme roofing")
     assert classify("Smith Roofing & Siding") == "Roofing Contractor"
     assert classify("Lakeshore Exteriors") == "Siding & Exterior Contractor"
@@ -86,14 +87,14 @@ def test_osm_michigan_filter():
         "id": 7,
         "lat": 42.7,
         "lon": -84.5,
-        "tags": {"name": "Acme Roofing", "craft": "roofer", "phone": "+1 517 555 0100"},
+        "tags": {"name": "Acme Roofing", "craft": "roofer", "phone": "+1 517 321 0100"},
     }
     lead = sources._from_osm(el, "osm:node/7")
     assert lead and lead.category == "Roofing Contractor"
     el["tags"]["addr:state"] = "OH"
     assert sources._from_osm(el, "osm:node/7") is None
     el["tags"].update(
-        {"addr:state": "", "phone": "+1 419 555 0100"}
+        {"addr:state": "", "phone": "+1 419 321 0100"}
     )  # Toledo area code
     assert sources._from_osm(el, "osm:node/7") is None
 
@@ -142,7 +143,7 @@ def test_unreachable_is_unverified_when_http_cannot_be_tested(monkeypatch):
 
 def test_no_search_means_unverified():
     lead = verify.verify(make_lead())
-    assert lead.website_status == verify.UNVERIFIED
+    assert lead.website_status == verify.UNCONFIRMED
     assert net.missed_queries == [verify.name_query(lead)]
 
 
@@ -186,7 +187,7 @@ def test_search_social_only(monkeypatch):
 def test_guessed_domain_must_belong_to_business(monkeypatch):
     lead = make_lead(name="Kowalski Roofing")
     net._cache[verify.name_query(lead).lower()] = []
-    other = MODERN.replace("Acme", "Kowalski").replace("517) 555-0100", "616) 555-0199")
+    other = MODERN.replace("Acme", "Kowalski").replace("517) 321-0100", "616) 321-0199")
     other = other.replace("Lansing", "Holland")
     serve(monkeypatch, {"kowalski.com": (200, other)})
     verify.verify(lead)  # namesake in another city with another phone
@@ -222,7 +223,7 @@ def test_dedup_and_ghl_csv(tmp_path):
     same_phone = make_lead(name="Acme Roof Co", source_id="gplace:x")
     assert pipeline.is_seen(state, same_phone, today + dt.timedelta(days=400))
     rejected = make_lead(
-        phone="2485550000", source_id="osm:node/9", name="Zed Builders"
+        phone="2483210000", source_id="osm:node/9", name="Zed Builders"
     )
     pipeline.mark(state, rejected, "rejected", today)
     assert pipeline.is_seen(state, rejected, today + dt.timedelta(days=5))
@@ -231,7 +232,7 @@ def test_dedup_and_ghl_csv(tmp_path):
     path = tmp_path / "out.csv"
     pipeline.write_csv(str(path), [lead])
     row = next(csv.DictReader(open(path, encoding="utf-8")))
-    assert row["Phone"] == "+15175550100"
+    assert row["Phone"] == "+15173210100"
     assert row["Company Name"] == "Acme Roofing LLC" and row["State"] == "MI"
     assert list(row) == pipeline.GHL_COLUMNS
 
@@ -283,3 +284,49 @@ def test_location_suffix_dropped_for_domain_probes():
     assert "roofgiant.com" in verify.guess_domains(
         "Roof Giant Sterling Heights", "Sterling Heights"
     )
+
+
+def test_nationwide_state_detection():
+    from leadgen import config
+
+    assert config.state_from_zip("48105") == "MI"
+    assert config.state_from_zip("75201") == "TX"
+    assert config.state_from_zip("abc") == ""
+    assert sources._state_of({"addr:state": "Ohio"}, "4193210100") == "OH"
+    assert sources._state_of({}, "4163210100") == "XX"  # Toronto area code
+    assert sources._state_of({"addr:postcode": "M5V 2T6"}, "2123210100") == ""
+
+
+def test_volume_mode_rules(monkeypatch):
+    from leadgen import config
+
+    today = dt.date(2026, 11, 30)
+    monkeypatch.setattr(config, "STRICT", False)
+    lead = make_lead(website_status=verify.UNCONFIRMED, last_activity="2025-06-01")
+    assert pipeline.qualifies(lead, today)
+    lead.last_activity = "2023-01-01"  # older than 24 months
+    assert not pipeline.qualifies(lead, today)
+    lead.last_activity = "2026-01-01"
+    lead.reviews = 300
+    assert not pipeline.qualifies(lead, today)
+    lead.reviews = 12
+    lead.evidence.append("CLOSED: reported closed on yelp.com")
+    assert not pipeline.qualifies(lead, today)
+    monkeypatch.setattr(config, "STRICT", True)
+    fresh = make_lead(website_status=verify.UNCONFIRMED, last_activity="2026-01-01")
+    assert not pipeline.qualifies(fresh, today)  # strict never accepts unconfirmed
+
+
+def test_overture_row_mapping():
+    row = (
+        "abc", "Lakeside Roofing LLC", "contractor", ["+1 616-321-0100"], None,
+        ["https://www.facebook.com/lakesideroofing"], ["info@lakesideroof.com"],
+        "12 Main St", "Holland", "49423", "MI", 42.78, -86.1, "2026-03-01T00:00:00Z",
+        ["Microsoft"],
+    )  # fmt: skip
+    lead = sources._from_overture(row, "2026-11-18.0")
+    assert lead.category == "Roofing Contractor" and lead.state == "MI"
+    assert lead.last_activity == "2026-03-01" and "Facebook" in lead.socials
+    assert "Microsoft" in lead.evidence[0]
+    fake = row[:3] + (["+1 956-555-1234"],) + row[4:]
+    assert sources._from_overture(fake, "x") is None
