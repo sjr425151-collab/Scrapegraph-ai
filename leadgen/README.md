@@ -86,6 +86,13 @@ For maximum volume, e.g. `LEADGEN_REGION=US LEADGEN_STRICT=0 python -m leadgen -
 - **Nationwide data:** OpenStreetMap is fetched in about 140 tiles and cached
   for `LEADGEN_OSM_CACHE_DAYS`.
 
+## Full export without site audits (`LEADGEN_VERIFY=0`)
+
+`LEADGEN_VERIFY=0 LEADGEN_REGION=US LEADGEN_STRICT=0 python -m leadgen --target 0`
+skips every website check. It exports all listings that pass the phone,
+recency, review, category and chain rules, each marked "No website listed (not
+checked)" or "Website listed (not checked)". `--target 0` means no limit.
+
 ## GoHighLevel import
 
 Contacts → Import → upload the CSV. These columns map automatically:

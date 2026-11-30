@@ -17,6 +17,9 @@ REGION = os.getenv("LEADGEN_REGION", "MI").upper()
 # independent presence evidence required. Volume (LEADGEN_STRICT=0) accepts
 # unconfirmed/uncheckable website statuses but requires recent activity.
 STRICT = os.getenv("LEADGEN_STRICT", "1") not in ("0", "false", "no")
+# 0 = skip website audits entirely and export every listing that passes the
+# phone / recency / review / category rules (status "... (not checked)").
+VERIFY = os.getenv("LEADGEN_VERIFY", "1") not in ("0", "false", "no")
 # Leads with this many Google reviews or more are skipped (when known).
 MAX_REVIEWS = int(os.getenv("LEADGEN_MAX_REVIEWS", "300"))
 # "Recent activity" window in months.

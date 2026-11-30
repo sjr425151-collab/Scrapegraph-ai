@@ -292,7 +292,7 @@ def overture_candidates(limit: int, cutoff: str) -> list[Lead]:
           AND list_max([x.update_time FOR x IN sources IF x.dataset IN ({_DATED})])
               >= '{cutoff}'
         ORDER BY coalesce(len(websites), 0) = 0 DESC, hash(id)
-        LIMIT {int(limit)}
+        {f"LIMIT {int(limit)}" if limit else ""}
     """
     try:
         rows = con.execute(sql).fetchall()

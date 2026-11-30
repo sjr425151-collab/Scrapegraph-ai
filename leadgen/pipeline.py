@@ -82,6 +82,8 @@ _STATUS_POINTS = {
     verify.OUTDATED: 30,
     verify.UNCONFIRMED: 35,
     verify.UNCHECKABLE: 10,
+    verify.NO_SITE_UNCHECKED: 35,
+    verify.LISTED_UNCHECKED: 5,
 }
 
 
@@ -177,13 +179,13 @@ def opener(lead: Lead) -> str:
     host = (urlparse(url).hostname or "").removeprefix("www.") if url else ""
     detail = lead.website_detail.split(": ", 1)[-1]
     s = lead.website_status
-    if s == verify.UNCONFIRMED:
+    if s in (verify.UNCONFIRMED, verify.NO_SITE_UNCHECKED):
         gap = (
             f"but I couldn't find a website of your own for {lead.name}, so homeowners"
             f"{where} looking for {looking} may not be able to see your work "
             "before they call."
         )
-    elif s == verify.UNCHECKABLE:
+    elif s in (verify.UNCHECKABLE, verify.LISTED_UNCHECKED):
         gap = (
             "and I wanted to ask how well your website is turning visitors"
             f"{where} into calls."
@@ -300,7 +302,12 @@ def to_ghl(lead: Lead) -> dict:
         "Website": (
             ""
             if lead.website_status
-            in (verify.NO_WEBSITE, verify.SOCIAL_ONLY, verify.UNCONFIRMED)
+            in (
+                verify.NO_WEBSITE,
+                verify.SOCIAL_ONLY,
+                verify.UNCONFIRMED,
+                verify.NO_SITE_UNCHECKED,
+            )
             else lead.website_url or lead.listed_website
         ),
         "Tags": ",".join(
@@ -356,6 +363,8 @@ def has_recent_activity(lead: Lead, today: dt.date) -> bool:
 def qualifies(lead: Lead, today: dt.date) -> bool:
     if lead.reviews is not None and lead.reviews >= config.MAX_REVIEWS:
         return False
+    if not config.VERIFY:
+        return has_recent_activity(lead, today)
     if config.STRICT:
         return lead.website_status in verify.QUALIFYING and has_activity(lead)
     return lead.website_status in verify.QUALIFYING_VOLUME and has_recent_activity(
@@ -382,7 +391,9 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
     use = config.SOURCES
     candidates = sources.google_candidates(state) if "google" in use else []
     if "overture" in use:
-        candidates += sources.overture_candidates(max(2000, target * 12), cutoff)
+        candidates += sources.overture_candidates(
+            max(2000, target * 12) if target > 0 else 0, cutoff
+        )
     if "osm" in use:
         candidates += sources.osm_candidates(data_dir)
     fresh, keys = [], set()
@@ -417,36 +428,53 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
 
     qualified: list[Lead] = []
     good = 0  # qualified leads with a substantive website finding
-    stop_at = target * (1.5 if config.STRICT else 1)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(verify.verify, c): c for c in fresh}
-        for fut in as_completed(futures):
-            lead = futures[fut]
-            try:
-                fut.result()
-            except Exception as e:  # noqa: BLE001 - one bad site must not kill the run
-                log.warning("verify failed for %s: %s", lead.name, e)
-                continue
-            ok = qualifies(lead, today)
-            if ok:
-                mark(state, lead, "pending", today)
-            elif lead.website_status == verify.ACTIVE:
-                mark(state, lead, "rejected", today)  # has a modern site
-            elif lead.website_status not in (verify.UNCHECKABLE, verify.UNCONFIRMED):
-                mark(state, lead, "weak", today)
-            log.info(
-                "%-45s %-32s %s",
-                lead.name[:45],
-                lead.website_status,
-                "QUALIFIED" if ok else "",
+    stop_at = target * (1.5 if config.STRICT else 1) if target > 0 else float("inf")
+    if config.VERIFY:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(verify.verify, c): c for c in fresh}
+            for fut in as_completed(futures):
+                lead = futures[fut]
+                try:
+                    fut.result()
+                except (
+                    Exception
+                ) as e:  # noqa: BLE001 - one bad site must not kill the run
+                    log.warning("verify failed for %s: %s", lead.name, e)
+                    continue
+                ok = qualifies(lead, today)
+                if ok:
+                    mark(state, lead, "pending", today)
+                elif lead.website_status == verify.ACTIVE:
+                    mark(state, lead, "rejected", today)  # has a modern site
+                elif lead.website_status not in (
+                    verify.UNCHECKABLE,
+                    verify.UNCONFIRMED,
+                ):
+                    mark(state, lead, "weak", today)
+                log.info(
+                    "%-45s %-32s %s",
+                    lead.name[:45],
+                    lead.website_status,
+                    "QUALIFIED" if ok else "",
+                )
+                if ok:
+                    qualified.append(lead)
+                    good += lead.website_status != verify.UNCHECKABLE
+                if good >= stop_at:
+                    for f in futures:
+                        f.cancel()
+                    break
+
+    else:  # export everything that passes the listing-level rules
+        for lead in fresh:
+            lead.website_status = (
+                verify.LISTED_UNCHECKED
+                if lead.listed_website
+                else verify.NO_SITE_UNCHECKED
             )
-            if ok:
+            lead.website_detail = "website not checked (export without site audit)"
+            if qualifies(lead, today):
                 qualified.append(lead)
-                good += lead.website_status != verify.UNCHECKABLE
-            if good >= stop_at:
-                for f in futures:
-                    f.cancel()
-                break
 
     final, lookups = [], 0
     for lead in qualified:
@@ -460,7 +488,10 @@ def run(target: int, data_dir: str, out_dir: str, workers: int = 6) -> str:
         lead.opener = opener(lead)
         final.append(lead)
     final.sort(key=lambda x: -x.score)
-    final, overflow = final[:target], final[target:]
+    if target > 0:
+        final, overflow = final[:target], final[target:]
+    else:
+        overflow = []
     for lead in overflow:  # verified but over today's quota: allow again tomorrow
         for k in lead.keys:
             state["seen"].pop(k, None)

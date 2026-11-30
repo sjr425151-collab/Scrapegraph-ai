@@ -34,6 +34,9 @@ ACTIVE = "Active modern website"
 UNCHECKABLE = "Website not checkable"  # site exists but blocked/unreachable
 UNCONFIRMED = "No website listed (unconfirmed)"  # no search ran to confirm
 UNVERIFIED = UNCHECKABLE  # backwards-compatible name
+# Export without site audit (LEADGEN_VERIFY=0): listing data only.
+NO_SITE_UNCHECKED = "No website listed (not checked)"
+LISTED_UNCHECKED = "Website listed (not checked)"
 QUALIFYING = {NO_WEBSITE, SOCIAL_ONLY, BROKEN, PARKED, FREE_SUBDOMAIN, OUTDATED}
 # Volume mode also accepts these (clearly labelled) statuses.
 QUALIFYING_VOLUME = QUALIFYING | {UNCONFIRMED, UNCHECKABLE}
