@@ -24,7 +24,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 from . import config, pipeline, sources, verify
-from .lead import Lead, phone_digits
+from .lead import Lead, name_key, phone_digits
 from .net import session
 
 log = logging.getLogger("leadgen")
@@ -146,6 +146,14 @@ def parse_region(region: str, radius_miles: float) -> tuple[str, str]:
     return f"AND addresses[1].region IN ({codes})", "-".join(states).lower()
 
 
+def _clean_city(city: str) -> str:
+    """'FLINT' -> 'Flint', 'Port-Huron' -> 'Port Huron'."""
+    city = city.strip()
+    if re.fullmatch(r"[A-Za-z]+(-[A-Za-z]+)+", city):
+        city = city.replace("-", " ")
+    return city.title() if city.isupper() or city.islower() else city
+
+
 def _pretty(cat: str) -> str:
     return cat.replace("_", " ").title()
 
@@ -197,7 +205,7 @@ def to_lead(row: tuple, release: str) -> Lead | None:
         category=_pretty(cat),
         source="Overture Maps",
         source_id=f"overture:{pid}",
-        city=city or "",
+        city=_clean_city(city or ""),
         zip=(zip_ or "")[:5],
         state=state,
         address=street or "",
@@ -289,16 +297,20 @@ def main() -> None:
     rows = fetch(con, release, cats, region_sql, cutoff)
     suppressed = pipeline.load_suppression(os.path.join(a.data_dir, "suppress.txt"))
 
-    leads, phones = [], set()
+    leads, phones, names = [], set(), set()
     for row in rows:
         lead = to_lead(row, release)
         if not lead or lead.phone in phones or lead.phone in suppressed:
             continue
+        biz = f"{name_key(lead.name)}|{lead.city.lower()}|{lead.state}"
+        if biz in names:
+            continue  # same business listed under another number
         if lead.reviews is not None and lead.reviews >= a.max_reviews:
             continue
         if a.no_website_only and lead.listed_website:
             continue
         phones.add(lead.phone)
+        names.add(biz)
         lead.website_status = (
             verify.LISTED_UNCHECKED if lead.listed_website else verify.NO_SITE_UNCHECKED
         )
