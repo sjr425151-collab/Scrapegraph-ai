@@ -113,9 +113,19 @@ Findings are only stated for domains that look like the business's own.
   release. Use `--categories` to override the match.
 - **Region:** `US`, a state code or name (several separated by `;`), or
   `"City, ST"`, which covers a radius in miles.
-- **Rules:** same as volume mode — open, unbranded, a dialable phone, a dated
-  listing update within `--recent-months` (0 disables it), and fewer than
-  `--max-reviews` reviews when known.
+- **Rules:** same as volume mode — open, unbranded, and a dialable phone.
+  The activity window and review cap loosen step by step until
+  `--min-leads` (default 100) is reached:
+
+  | Step | Activity window | Review cap |
+  |---|---|---|
+  | 1 | 24 months | under 100 |
+  | 2 | 24 months | under 300 |
+  | 3 | 36 months | under 500 |
+  | 4 | 60 months | under 500 |
+  | 5 | any | under 500 |
+
+  Passing `--recent-months` and/or `--max-reviews` sets fixed limits instead.
 - **No website audits.** Output goes to
   `leadgen_output/<industry>_<region>_leads_<date>.csv` in the GoHighLevel
   format.

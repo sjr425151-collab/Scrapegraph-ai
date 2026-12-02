@@ -11,9 +11,19 @@ The user's standing preferences for these requests:
 - **No website audits.** Don't check sites unless the user asks.
 - **Every lead has a dialable US phone number.** Fictional 555 numbers and
   Canadian area codes are rejected automatically.
-- **Recent activity:** a dated listing update within 24 months (Microsoft,
-  Foursquare or Birdeye data in Overture).
-- **Fewer than 300 reviews** when a review count is known.
+- **Recent activity and review cap, loosened step by step.** Start strict
+  and loosen only as far as needed to reach about 100 leads. Never jump
+  straight to "no rules". The export does this automatically:
+
+  | Step | Activity window (dated listing update) | Review cap (when known) |
+  |---|---|---|
+  | 1 | 24 months | under 100 |
+  | 2 | 24 months | under 300 |
+  | 3 | 36 months | under 500 |
+  | 4 | 60 months | under 500 |
+  | 5 | any | under 500 |
+
+  "Activity" means Microsoft, Foursquare or Birdeye data in Overture.
 - **Independent businesses only.** Branded chains and SEO "trade + city"
   listings are excluded automatically.
 - **Never fabricate data, and never contact prospects.**
@@ -58,8 +68,15 @@ ones, choose them explicitly with `--categories cat_a,cat_b`.
 
 - **Region:** nationwide is `US`. Several states take a `;` list (`"MI;OH"`).
   A city searches `--radius` miles around it (default 25).
-- **Few results:** if a city or small state yields few leads (under about
-  100), offer `--recent-months 0`, which drops the recency requirement.
+- **Loosening:** don't loosen by hand. The ladder runs automatically and
+  stops at the first step with at least `--min-leads` leads (default 100;
+  raise it if the user wants a bigger list).
+  - **Fixed limits:** if the user gives their own (for example "any
+    activity" or "max reviews 100"), pass `--recent-months` and/or
+    `--max-reviews`, which turns the ladder off.
+  - **Report back:** the log line `rules used: ... (step N of 5; leads per
+    step tried: [...])`. Tell the user which step was used and how many leads
+    each step gave, so they can ask for a stricter cut.
 - **No-website only:** `--no-website-only` keeps just businesses with no
   website listed.
 - **Rows:** each row says "No website listed (not checked)" or "Website listed
@@ -75,6 +92,7 @@ ones, choose them explicitly with `--categories cat_a,cat_b`.
 - **Send the file:** use SendUserFile with the CSV from `leadgen_output/`.
 - **Summarise:**
   - the total, and how many have no listed website;
+  - which ladder step was used, and the lead count at each step tried;
   - the categories used;
   - the top states or cities;
   - how many have an email.

@@ -425,3 +425,21 @@ def test_light_check_grades(monkeypatch):
     other = make_lead(listed_website="http://idfpr.com")
     verify.light_check(other)
     assert other.website_status == verify.NO_SITE_UNCHECKED
+
+
+def test_export_ladder_loosens_until_enough_leads():
+    from leadgen import export
+
+    today = dt.date(2026, 12, 2)
+    leads = [
+        make_lead(phone=f"61632101{i:02d}", last_activity=d, reviews=r)
+        for i, (d, r) in enumerate(
+            [("2026-01-01", 50), ("2026-01-01", 250), ("2024-06-01", 400), ("", None)]
+        )
+    ]
+    step, kept, counts = export.choose_tier(leads, export.LADDER, 3, today)
+    assert step == 2 and len(kept) == 3 and counts == [1, 2, 3]
+    step, kept, counts = export.choose_tier(leads, export.LADDER, 10, today)
+    assert step == len(export.LADDER) - 1 and len(kept) == 4
+    step, kept, _ = export.choose_tier(leads, [(24, 300)], 100, today)
+    assert step == 0 and len(kept) == 2  # fixed rule: no loosening

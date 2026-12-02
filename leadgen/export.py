@@ -231,6 +231,37 @@ def to_lead(row: tuple, release: str) -> Lead | None:
     return lead
 
 
+# Rules loosened step by step until --min-leads is reached:
+# (activity window in months, 0 = any; review cap).
+LADDER = [(24, 100), (24, 300), (36, 500), (60, 500), (0, 500)]
+
+
+def _cutoff(months: int, today: dt.date) -> str:
+    if months <= 0:
+        return ""
+    return (today - dt.timedelta(days=round(months * 30.44))).isoformat()
+
+
+def passes(lead: Lead, months: int, max_reviews: int, today: dt.date) -> bool:
+    if lead.reviews is not None and lead.reviews >= max_reviews:
+        return False
+    return months <= 0 or lead.last_activity >= _cutoff(months, today)
+
+
+def choose_tier(
+    leads: list[Lead], ladder: list, min_leads: int, today: dt.date
+) -> tuple[int, list[Lead], list[int]]:
+    """First ladder step with at least ``min_leads`` leads (else the last).
+    Returns (step index, leads kept, lead counts for each step tried)."""
+    counts = []
+    for i, (months, max_reviews) in enumerate(ladder):
+        kept = [x for x in leads if passes(x, months, max_reviews, today)]
+        counts.append(len(kept))
+        if len(kept) >= min_leads or i == len(ladder) - 1:
+            return i, kept, counts
+    return 0, [], counts  # unreachable: ladder is never empty
+
+
 def _safe_check(lead: Lead) -> None:
     try:
         verify.light_check(lead)
@@ -249,10 +280,20 @@ def main() -> None:
     p.add_argument(
         "--recent-months",
         type=int,
-        default=config.RECENT_MONTHS,
-        help="dated listing update within N months (0 = no recency requirement)",
+        help="fixed rule: dated listing update within N months (0 = any); "
+        "disables the automatic ladder",
     )
-    p.add_argument("--max-reviews", type=int, default=config.MAX_REVIEWS)
+    p.add_argument(
+        "--max-reviews",
+        type=int,
+        help="fixed rule: fewer than N reviews; disables the automatic ladder",
+    )
+    p.add_argument(
+        "--min-leads",
+        type=int,
+        default=100,
+        help="loosen the rules step by step (LADDER) until this many leads",
+    )
     p.add_argument("--no-website-only", action="store_true")
     p.add_argument(
         "--check-sites",
@@ -288,13 +329,19 @@ def main() -> None:
     log.info("categories: %s", ", ".join(cats))
 
     today = dt.date.today()
-    cutoff = (
-        (today - dt.timedelta(days=round(a.recent_months * 30.44))).isoformat()
-        if a.recent_months > 0
-        else ""  # 0 = no recency requirement
-    )
+    if a.recent_months is not None or a.max_reviews is not None:
+        ladder = [
+            (
+                config.RECENT_MONTHS if a.recent_months is None else a.recent_months,
+                config.MAX_REVIEWS if a.max_reviews is None else a.max_reviews,
+            )
+        ]
+    else:
+        ladder = LADDER
+    loosest = min(m for m, _ in ladder)
     region_sql, region_label = parse_region(a.region, a.radius)
-    rows = fetch(con, release, cats, region_sql, cutoff)
+    rows = fetch(con, release, cats, region_sql, _cutoff(loosest, today))
+    rows.sort(key=lambda r: r[13] or "", reverse=True)  # newest listing wins dedup
     suppressed = pipeline.load_suppression(os.path.join(a.data_dir, "suppress.txt"))
 
     leads, phones, names = [], set(), set()
@@ -305,8 +352,6 @@ def main() -> None:
         biz = f"{name_key(lead.name)}|{lead.city.lower()}|{lead.state}"
         if biz in names:
             continue  # same business listed under another number
-        if lead.reviews is not None and lead.reviews >= a.max_reviews:
-            continue
         if a.no_website_only and lead.listed_website:
             continue
         phones.add(lead.phone)
@@ -319,6 +364,16 @@ def main() -> None:
         lead.score = pipeline.score(lead)
         lead.opener = pipeline.opener(lead)
         leads.append(lead)
+    step, leads, counts = choose_tier(leads, ladder, a.min_leads, today)
+    months, max_reviews = ladder[step]
+    log.info(
+        "rules used: %s, under %d reviews (step %d of %d; leads per step tried: %s)",
+        f"activity within {months} months" if months > 0 else "any activity",
+        max_reviews,
+        step + 1,
+        len(ladder),
+        counts,
+    )
     if a.check_sites:
         listed = [x for x in leads if x.listed_website]
         log.info("light-checking %d websites", len(listed))
