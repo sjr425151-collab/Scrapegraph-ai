@@ -132,7 +132,9 @@ CHAINS = re.compile(
     r"1-800 water damage|dreammaker|abc supply|beacon|long roofing|"
     r"west shore home|bath planet|luxury bath|gutterglove|englert|"
     r"american home shield|mighty dog roofing|roof maxx|owens corning|"
-    r"basement systems inc|groundworks|everdry|b-dry|rhino shield",
+    r"basement systems inc|groundworks|everdry|b-dry|rhino shield|"
+    r"kitchen solvers|kitchen saver|granite transformations|miracle method|"
+    r"surface specialists|cabinet ?it|closets by design|california closets",
     re.I,
 )
 
