@@ -71,6 +71,8 @@ class Lead:
     permits: int = 0  # building permits in the growth window (leadgen.growth)
     new_business: bool = False  # first registered inside the growth window
     growth: str = ""  # human-readable growth signals
+    industry: str = ""  # the requested industry (export), for tags
+    batch: str = ""  # "<industry> | <region> | <date>" for CRM filtering
     lat: Optional[float] = None
     lon: Optional[float] = None
     socials: dict = field(default_factory=dict)

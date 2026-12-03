@@ -497,3 +497,22 @@ def test_growth_record_state_and_word_filter(monkeypatch):
     recs = growth.fetch_source(src, ["roof"], dt.date(2026, 12, 3))
     assert [r.name for r in recs] == ["TIMOHA ROOFING LLC"]
     assert recs[0].state == "WA"  # registered in Oregon, based in Washington
+
+
+def test_ghl_schema_matches_csv_and_tags():
+    from leadgen import ghl
+
+    standard = {
+        "Company Name", "First Name", "Last Name", "Phone", "Email", "Address",
+        "City", "State", "Postal Code", "Country", "Website", "Tags", "Source",
+    }  # fmt: skip
+    fields = {name for name, _ in ghl.CUSTOM_FIELDS}
+    assert set(pipeline.GHL_COLUMNS) - standard <= fields
+    lead = make_lead(website_status=verify.BROKEN, email="a@b.com", owner="Jo Smith")
+    lead.permits, lead.industry, lead.score = 4, "Roofing", 70
+    tags = ghl.tags_for(lead)
+    known = {name for name, _, _ in ghl.TAGS}
+    assert set(tags) - {"sl-ind-roofing"} <= known
+    assert {"sl-priority-a", "sl-site-broken", "sl-growth-permits"} <= set(tags)
+    row = pipeline.to_ghl(lead)
+    assert row["Lead Priority"] == "A" and "sl-has-owner" in row["Tags"]

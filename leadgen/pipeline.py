@@ -299,19 +299,21 @@ def fill_location(lead: Lead) -> bool:
 GHL_COLUMNS = [
     "Company Name", "First Name", "Last Name", "Phone", "Email", "Address",
     "City", "State", "Postal Code", "Country", "Website", "Tags", "Source",
-    "Business Category", "Opportunity Score", "Website Status", "Website Evidence",
+    "Business Category", "Lead Priority", "Opportunity Score", "Website Status",
+    "Website Evidence",
     "Google Rating", "Google Review Count", "Google Business Profile", "Facebook",
     "Instagram", "LinkedIn", "Other Social", "Owner / Decision Maker",
     "Activity Evidence", "Permits (12 mo)", "Growth Signal", "Sales Opener",
-    "Source URLs", "Discovery Date", "Lead ID",
+    "Source URLs", "Discovery Date", "Lead Batch", "Lead ID",
 ]  # fmt: skip
 
 
 def to_ghl(lead: Lead) -> dict:
     """Flat row matching GoHighLevel's contact CSV import (standard fields
     first, then custom fields). Also the payload basis for a future API push."""
+    from .ghl import priority, tags_for
+
     first, _, last = lead.owner.partition(" ")
-    tag = lead.category.split()[0].lower()
     other = {
         k: v
         for k, v in lead.socials.items()
@@ -339,16 +341,10 @@ def to_ghl(lead: Lead) -> dict:
             )
             else lead.website_url or lead.listed_website
         ),
-        "Tags": ",".join(
-            [
-                "spotlight-leadgen",
-                (lead.state or "us").lower(),
-                tag,
-                re.sub(r"[^a-z]+", "-", lead.website_status.lower()).strip("-"),
-            ]
-        ),
+        "Tags": ",".join(tags_for(lead)),
         "Source": f"Spotlight Leadgen ({lead.source})",
         "Business Category": lead.category,
+        "Lead Priority": priority(lead.score),
         "Opportunity Score": lead.score,
         "Website Status": lead.website_status,
         "Website Evidence": lead.website_detail,
@@ -366,6 +362,8 @@ def to_ghl(lead: Lead) -> dict:
         "Sales Opener": lead.opener,
         "Source URLs": " | ".join(lead.source_urls),
         "Discovery Date": lead.discovered,
+        "Lead Batch": lead.batch
+        or f"{lead.category} | {lead.state} | {lead.discovered}",
         "Lead ID": lead.source_id,
     }
 

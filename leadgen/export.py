@@ -404,6 +404,8 @@ def main() -> None:
         )
         lead.website_detail = "website not checked (export without site audit)"
         lead.discovered = today.isoformat()
+        lead.industry = a.industry or _pretty(cats[0])
+        lead.batch = f"{lead.industry} | {a.region} | {today}"
         lead.score = pipeline.score(lead)
         lead.opener = pipeline.opener(lead)
         leads.append(lead)
@@ -418,6 +420,8 @@ def main() -> None:
             if lead.phone in suppressed:
                 continue
             lead.discovered = today.isoformat()
+            lead.industry = a.industry or _pretty(cats[0])
+            lead.batch = f"{lead.industry} | {a.region} | {today}"
             leads.append(lead)
         for lead in leads:
             lead.score = pipeline.score(lead)

@@ -103,6 +103,15 @@ ones, choose them explicitly with `--categories cat_a,cat_b`.
   load or no tap-to-call link. Add `--opportunities-only` to drop sites that
   passed.
 
+## GoHighLevel
+
+Every CSV carries the tag scheme and custom fields from `leadgen/ghl.py`. Tags
+are `sl-lead`, `sl-priority-a/b/c`, `sl-site-*`, `sl-growth-*`, `sl-has-*` and
+`sl-ind-<industry>`. There are also "Lead Priority" and "Lead Batch" columns.
+For CRM setup questions, point the user to `leadgen/GHL_SETUP.md`. Never
+change tag or field names without updating `ghl.py`, the guide and the tests
+together.
+
 ## 4. Deliver
 
 - **Send the file:** use SendUserFile with the CSV from `leadgen_output/`.
