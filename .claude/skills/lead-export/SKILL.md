@@ -30,6 +30,16 @@ The user's standing preferences for these requests:
 
 ## 1. Environment (once per session)
 
+**Fast path:** the user's cloud environment ("chris-pribyl") has a setup
+script. It pre-installs requests, beautifulsoup4, duckdb and pytest into the
+system `python3`, saves the DuckDB S3 extension to
+`/opt/leadgen/httpfs.duckdb_extension`, and sets `LEADGEN_DUCKDB_HTTPFS` to
+that file. If `python3 -c "import duckdb"` works and that file exists, skip
+the rest of this section and use `python3` instead of
+`/tmp/leadvenv/bin/python` below.
+
+Otherwise:
+
 ```bash
 python3 -m venv /tmp/leadvenv && /tmp/leadvenv/bin/pip install -q requests beautifulsoup4 duckdb
 ```
