@@ -302,6 +302,22 @@ def choose_tier(
     return 0, [], counts  # unreachable: ladder is never empty
 
 
+def _site_check(leads: list[Lead], opportunities_only: bool) -> list[Lead]:
+    listed = [x for x in leads if x.listed_website]
+    log.info("light-checking %d websites", len(listed))
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        list(pool.map(_safe_check, listed))
+    if opportunities_only:
+        leads = [x for x in leads if x.website_status != verify.ACTIVE]
+    for x in leads:
+        x.score = pipeline.score(x)
+        x.opener = pipeline.opener(x)
+    log.info(
+        "site grades: %s", dict(collections.Counter(x.website_status for x in listed))
+    )
+    return leads
+
+
 def _safe_check(lead: Lead) -> None:
     try:
         verify.light_check(lead)
@@ -428,6 +444,9 @@ def main() -> None:
             lead.opener = pipeline.opener(lead)
     if a.no_website_only:  # after growth matching, so listed sites are known
         leads = [x for x in leads if not x.listed_website]
+    if a.check_sites and a.opportunities_only:
+        # Check first so the ladder counts only leads worth calling.
+        leads = _site_check(leads, True)
     step, leads, counts = choose_tier(leads, ladder, a.min_leads, today)
     months, max_reviews = ladder[step]
     log.info(
@@ -438,26 +457,14 @@ def main() -> None:
         len(ladder),
         counts,
     )
-    if a.check_sites:
-        listed = [x for x in leads if x.listed_website]
-        log.info("light-checking %d websites", len(listed))
-        with ThreadPoolExecutor(max_workers=16) as pool:
-            list(pool.map(_safe_check, listed))
-        if a.opportunities_only:
-            leads = [x for x in leads if x.website_status != verify.ACTIVE]
-        for x in leads:
-            x.score = pipeline.score(x)
-            x.opener = pipeline.opener(x)
-        log.info(
-            "site grades: %s",
-            dict(collections.Counter(x.website_status for x in listed)),
-        )
+    if a.check_sites and not a.opportunities_only:
+        leads = _site_check(leads, False)
     leads.sort(key=lambda x: (-x.score, x.state, x.city))
 
     slug = re.sub(r"[^a-z0-9]+", "-", (a.industry or cats[0]).lower()).strip("-")
     out = os.path.join(a.out_dir, f"{slug}_{region_label}_leads_{today}.csv")
     pipeline.write_csv(out, leads)
-    nosite = sum(1 for x in leads if not x.listed_website)
+    nosite = sum(1 for x in leads if not pipeline.to_ghl(x)["Website"])
     log.info(
         "%d leads (%d without a listed website) from %d rows -> %s",
         len(leads),
