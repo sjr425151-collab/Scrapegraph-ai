@@ -131,7 +131,8 @@ CHAINS = re.compile(
     r"handyman connection|paul davis|servpro|belfor|rainbow restoration|"
     r"1-800 water damage|dreammaker|abc supply|beacon|long roofing|"
     r"west shore home|bath planet|luxury bath|gutterglove|englert|"
-    r"american home shield|mighty dog roofing|roof maxx",
+    r"american home shield|mighty dog roofing|roof maxx|owens corning|"
+    r"basement systems inc|groundworks|everdry|b-dry|rhino shield",
     re.I,
 )
 

@@ -69,6 +69,22 @@ export LEADGEN_DUCKDB_HTTPFS=/tmp/httpfs.duckdb_extension
 Read the list. If it includes the wrong business types or misses obvious
 ones, choose them explicitly with `--categories cat_a,cat_b`.
 
+**Niches without their own category** (e.g. basement finishing, gutter
+guards):
+
+- **Categories:** search the broad trade categories with
+  `--categories contractor,altering_and_remodeling_contractor,...`.
+- **Name filter:** add `--name-filter "basement"` so only businesses named
+  for the niche are kept.
+- **Neighbouring services:** add `--name-exclude "waterproof|repair|..."` to
+  drop adjacent services the user didn't ask for, and tell them how many were
+  dropped.
+
+Automatic exclusions on every export:
+
+- businesses listed at 3 or more locations (multi-location firms);
+- branded networks in `config.CHAINS`.
+
 ## 3. Run the export
 
 ```bash

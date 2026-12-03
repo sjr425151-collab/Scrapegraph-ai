@@ -516,3 +516,14 @@ def test_ghl_schema_matches_csv_and_tags():
     assert {"sl-priority-a", "sl-site-broken", "sl-growth-permits"} <= set(tags)
     row = pipeline.to_ghl(lead)
     assert row["Lead Priority"] == "A" and "sl-has-owner" in row["Tags"]
+
+
+def test_export_drops_chains():
+    from leadgen import export
+
+    row = (
+        "id9", "Owens Corning Basement Finishing System", "contractor",
+        ["+1 614-754-4102"], None, [], [], "", "Columbus", "43215", "US-OH",
+        40.0, -83.0, "2026-02-01", ["Microsoft"],
+    )  # fmt: skip
+    assert export.to_lead(row, "r") is None

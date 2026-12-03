@@ -198,8 +198,15 @@ def _pretty(cat: str) -> str:
     return cat.replace("_", " ").title()
 
 
-def fetch(con, release, cats, region_sql, cutoff) -> list[tuple]:
+def fetch(con, release, cats, region_sql, cutoff, name_filter="") -> list[tuple]:
     names = ",".join("'" + c.replace("'", "''") + "'" for c in cats)
+    name_sql = (
+        "AND regexp_matches(lower(names.primary), '"
+        + name_filter.lower().replace("'", "''")
+        + "')"
+        if name_filter
+        else ""
+    )
     dated = sources._DATED
     recency = (
         f"AND list_max([x.update_time FOR x IN sources IF x.dataset IN ({dated})])"
@@ -222,6 +229,7 @@ def fetch(con, release, cats, region_sql, cutoff) -> list[tuple]:
           AND brand.wikidata IS NULL
           AND confidence >= 0.5
           {recency}
+          {name_sql}
         """).fetchall()
 
 
@@ -237,6 +245,8 @@ def to_lead(row: tuple, release: str) -> Lead | None:
         state = config.state_from_zip(zip_ or "")
     if (city or "").lower() == config.US_STATES.get(state, "").lower():
         city = ""  # locality filled with the state name
+    if config.CHAINS.search(name):
+        return None
     if not state or verify.seo_style_name(name, city or "", state):
         return None
     lead = Lead(
@@ -270,6 +280,8 @@ def to_lead(row: tuple, release: str) -> Lead | None:
         )
     return lead
 
+
+MULTI_LOCATION = 3  # same business name at this many listings = not independent
 
 # Rules loosened step by step until --min-leads is reached:
 # (activity window in months, 0 = any; review cap).
@@ -330,6 +342,17 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Any-industry lead export")
     p.add_argument("--industry", help='e.g. "dentist" or "plumbing, hvac"')
     p.add_argument("--categories", help="exact Overture categories, comma-separated")
+    p.add_argument(
+        "--name-exclude",
+        default="",
+        help="regex: drop businesses whose name matches, e.g. 'waterproof|drain'",
+    )
+    p.add_argument(
+        "--name-filter",
+        default="",
+        help="regex the business name must match, e.g. 'basement' (for niches "
+        "without their own category; combine with broad --categories)",
+    )
     p.add_argument("--list-categories", metavar="TERM", help="show matching categories")
     p.add_argument("--region", default="US", help='US | TX | Texas | "Austin, TX"')
     p.add_argument("--radius", type=float, default=25, help="miles around a city")
@@ -401,12 +424,20 @@ def main() -> None:
         ladder = LADDER
     loosest = min(m for m, _ in ladder)
     region_sql, region_label = parse_region(a.region, a.radius)
-    rows = fetch(con, release, cats, region_sql, _cutoff(loosest, today))
+    rows = fetch(con, release, cats, region_sql, _cutoff(loosest, today), a.name_filter)
     rows.sort(key=lambda r: r[13] or "", reverse=True)  # newest listing wins dedup
     suppressed = pipeline.load_suppression(os.path.join(a.data_dir, "suppress.txt"))
 
+    # Businesses listed at 3+ locations are established multi-location firms,
+    # not the independent small businesses this engine targets.
+    locations = collections.Counter(name_key(r[1] or "") for r in rows)
+    exclude = re.compile(a.name_exclude, re.I) if a.name_exclude else None
     leads, phones, names = [], set(), set()
     for row in rows:
+        if locations[name_key(row[1] or "")] >= MULTI_LOCATION:
+            continue
+        if exclude and exclude.search(row[1] or ""):
+            continue
         lead = to_lead(row, release)
         if not lead or lead.phone in phones or lead.phone in suppressed:
             continue
