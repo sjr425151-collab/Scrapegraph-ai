@@ -103,6 +103,10 @@ def score(lead: Lead) -> int:
         )
         pts += min(10, 4 * listings + 3 * len(lead.socials))
     pts += 5  # verified phone (required to qualify)
+    if lead.permits or lead.new_business:
+        from .growth import growth_points
+
+        pts += growth_points(lead.permits, lead.new_business)
     pts += 5 if lead.email else 0
     pts += 3 if lead.owner else 0
     pts += 2 if lead.address else 0
@@ -173,7 +177,14 @@ def opener(lead: Lead) -> str:
         trade = lead.category.lower()
         looking = f"{trade} services"
         biz, who = trade, "customers"
-    if lead.reviews and lead.rating:
+    if lead.permits >= 2:
+        proof = (
+            f"I saw you've pulled {lead.permits} permits in the last 12 months - "
+            "congrats on staying busy - "
+        )
+    elif lead.new_business:
+        proof = "I saw you registered as a contractor recently - congrats - "
+    elif lead.reviews and lead.rating:
         proof = (
             f"You've earned a {lead.rating:.1f}-star Google rating from "
             f"{lead.reviews} reviews, "
@@ -291,7 +302,8 @@ GHL_COLUMNS = [
     "Business Category", "Opportunity Score", "Website Status", "Website Evidence",
     "Google Rating", "Google Review Count", "Google Business Profile", "Facebook",
     "Instagram", "LinkedIn", "Other Social", "Owner / Decision Maker",
-    "Activity Evidence", "Sales Opener", "Source URLs", "Discovery Date", "Lead ID",
+    "Activity Evidence", "Permits (12 mo)", "Growth Signal", "Sales Opener",
+    "Source URLs", "Discovery Date", "Lead ID",
 ]  # fmt: skip
 
 
@@ -349,6 +361,8 @@ def to_ghl(lead: Lead) -> dict:
         "Other Social": " | ".join(other.values()),
         "Owner / Decision Maker": lead.owner,
         "Activity Evidence": "; ".join(dict.fromkeys(lead.evidence)),
+        "Permits (12 mo)": lead.permits or "",
+        "Growth Signal": lead.growth,
         "Sales Opener": lead.opener,
         "Source URLs": " | ".join(lead.source_urls),
         "Discovery Date": lead.discovered,

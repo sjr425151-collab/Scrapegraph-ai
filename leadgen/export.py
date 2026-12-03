@@ -23,7 +23,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, pipeline, sources, verify
+from . import config, growth, pipeline, sources, verify
 from .lead import Lead, name_key, phone_digits
 from .net import session
 
@@ -106,6 +106,46 @@ def match_categories(industry: str, catalog: list[dict]) -> list[dict]:
     if not off.search(industry.lower()):
         found = {k: v for k, v in found.items() if not off.search(k)}
     return sorted(found.values(), key=lambda c: -c["n"])
+
+
+def region_states(region: str) -> set[str] | None:
+    """State codes a region covers (None = nationwide)."""
+    r = region.strip()
+    if r.upper() in ("US", "USA", "NATIONWIDE", "ALL", ""):
+        return None
+    out = set()
+    for part in [p.strip() for p in r.split(";") if p.strip()]:
+        tail = part.split(",")[-1].strip()
+        code = tail.upper() if tail.upper() in config.US_STATES else None
+        out.add(code or config.STATE_BY_NAME.get(tail.lower(), ""))
+    return {s for s in out if s}
+
+
+def _probe_site(lead: Lead) -> None:
+    """Government-only leads: look for an own website on name-based domains
+    (DNS + one page fetch); otherwise mark the absence as unconfirmed."""
+    try:
+        for domain in verify.guess_domains(lead.name, lead.city):
+            if verify.dns_status(domain) != "ok":
+                continue
+            page, _ = verify._get(domain)
+            if (
+                page
+                and page.status
+                and page.status < 400
+                and verify._belongs(lead, page)
+            ):
+                lead.listed_website = f"https://{domain}"
+                lead.website_status = verify.LISTED_UNCHECKED
+                lead.website_detail = f"own site {domain} found on a name-based domain"
+                return
+    except Exception:  # noqa: BLE001 - best effort
+        pass
+    lead.website_status = verify.UNCONFIRMED
+    lead.website_detail = (
+        "no website in the government record or on name-based domains "
+        "(not fully confirmed)"
+    )
 
 
 def parse_region(region: str, radius_miles: float) -> tuple[str, str]:
@@ -296,6 +336,11 @@ def main() -> None:
     )
     p.add_argument("--no-website-only", action="store_true")
     p.add_argument(
+        "--growth",
+        action="store_true",
+        help="add permit / new-registration growth signals and government-only leads",
+    )
+    p.add_argument(
         "--check-sites",
         action="store_true",
         help="light one-request grade of each listed website",
@@ -352,8 +397,6 @@ def main() -> None:
         biz = f"{name_key(lead.name)}|{lead.city.lower()}|{lead.state}"
         if biz in names:
             continue  # same business listed under another number
-        if a.no_website_only and lead.listed_website:
-            continue
         phones.add(lead.phone)
         names.add(biz)
         lead.website_status = (
@@ -364,6 +407,23 @@ def main() -> None:
         lead.score = pipeline.score(lead)
         lead.opener = pipeline.opener(lead)
         leads.append(lead)
+    if a.growth:
+        stems = _stems(a.industry or " ".join(cats))
+        category = _pretty(cats[0]) if len(cats) == 1 else "Contractor"
+        extra = growth.apply(leads, region_states(a.region), stems, category, today)
+        log.info("checking name-based domains for %d new leads", len(extra))
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            list(pool.map(_probe_site, extra))
+        for lead in extra:
+            if lead.phone in suppressed:
+                continue
+            lead.discovered = today.isoformat()
+            leads.append(lead)
+        for lead in leads:
+            lead.score = pipeline.score(lead)
+            lead.opener = pipeline.opener(lead)
+    if a.no_website_only:  # after growth matching, so listed sites are known
+        leads = [x for x in leads if not x.listed_website]
     step, leads, counts = choose_tier(leads, ladder, a.min_leads, today)
     months, max_reviews = ladder[step]
     log.info(

@@ -96,6 +96,21 @@ python -m leadgen.export --industry "roofing" --region US --no-website-only
 python -m leadgen.export --industry "plumbing" --region TX --check-sites --opportunities-only
 ```
 
+`--growth` adds growth signals from free public government data
+(`leadgen/growth.py`):
+
+| Signal | Source | Coverage |
+|---|---|---|
+| Permits in the last 12 months (trade-filtered) | City/county permit datasets | Austin TX, Mesa AZ, Orlando FL, San Diego County CA |
+| First-time contractor registration | State licensing board | Oregon |
+| Owner / principal name | Active contractor licences | Washington |
+
+- **Matched leads:** the signals attach to existing leads by phone or by name
+  and state, and add to the score.
+- **New leads:** contractors found only in government data become new leads.
+- **Adding a market:** add a `Source` entry with the dataset URL and field
+  names.
+
 `--check-sites` is a light website grade: one homepage request per site, 16
 at a time. Each site is graded as follows:
 

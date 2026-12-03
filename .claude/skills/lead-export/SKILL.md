@@ -81,6 +81,22 @@ ones, choose them explicitly with `--categories cat_a,cat_b`.
   website listed.
 - **Rows:** each row says "No website listed (not checked)" or "Website listed
   (not checked)". No-website rows rank first.
+- **Growth:** when the user asks for "growth" (small or growing companies),
+  add `--growth`. It is free public government data (`leadgen/growth.py`):
+  - **Permits:** contractors' permits in the last 12 months, counting only
+    permits for the requested trade. Covers Austin TX, Mesa AZ, Orlando FL
+    and San Diego County CA.
+  - **New businesses:** first-time contractor registrations. Covers Oregon.
+  - **Owner names:** from active licences. Covers Washington.
+
+  What it changes in the output:
+  - matched leads get "Permits (12 mo)", "Growth Signal", an owner name
+    where available, and a score boost;
+  - contractors found only in government data become new leads, after a
+    check of name-based domains for their own website.
+
+  Outside those markets it adds nothing; say so. More markets are added as
+  new `Source` entries.
 - **Site quality:** when the user wants it, add `--check-sites`. It makes one
   homepage request per site (about 25 seconds per 200 sites) and grades each
   as Broken, Parked, Outdated, OK or not checkable, with notes such as slow

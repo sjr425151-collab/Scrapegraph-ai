@@ -443,3 +443,57 @@ def test_export_ladder_loosens_until_enough_leads():
     assert step == len(export.LADDER) - 1 and len(kept) == 4
     step, kept, _ = export.choose_tier(leads, [(24, 300)], 100, today)
     assert step == 0 and len(kept) == 2  # fixed rule: no loosening
+
+
+def test_growth_matching_and_new_leads(monkeypatch):
+    from leadgen import growth
+
+    today = dt.date(2026, 12, 3)
+    src = growth.SOURCES[0]
+    recs = [
+        growth.Record("ACME ROOFING LLC", "5173210100", "TX", src, permits=7,
+                      last="2026-11-20", owner="Jesse Gomez"),
+        growth.Record("Lone Star Roof Co", "5123210199", "TX", src, permits=3,
+                      last="2026-10-01", city="Austin", zip="78745"),
+    ]  # fmt: skip
+    monkeypatch.setattr(
+        growth, "fetch_source", lambda s, st, t: recs if s is src else []
+    )
+    monkeypatch.setattr(growth, "_enrich_owners", lambda leads, srcs: None)
+    known = make_lead(state="TX", last_activity="2023-01-01")
+    new = growth.apply([known], {"TX"}, ["roof"], "Roofing", today)
+    assert known.permits == 7 and known.last_activity == "2026-11-20"
+    assert known.owner == "Jesse Gomez" and "7 permits" in known.growth
+    assert len(new) == 1 and new[0].city == "Austin" and new[0].permits == 3
+    assert pipeline.score(known) > pipeline.score(
+        make_lead(website_status=known.website_status)
+    )
+    known.website_status = verify.NO_SITE_UNCHECKED
+    assert "pulled 7 permits" in pipeline.opener(known)
+
+
+def test_growth_helpers():
+    from leadgen import growth
+
+    assert growth._clean_owner("MAYER, ZACHARY JOHN") == "Zachary Mayer"
+    assert growth._clean_owner("ACME ROOFING LLC") == ""
+    assert growth._iso("09/24/2025", True) == "2025-09-24"
+    f = growth._trade_filter(growth.SOURCES[0], ["roof", "contract"])
+    assert "ROOF" in f and "CONTRACT" not in f
+    assert growth._trade_filter(growth.SOURCES[0], ["contract"]) == ""
+
+
+def test_growth_record_state_and_word_filter(monkeypatch):
+    from leadgen import growth
+
+    src = next(x for x in growth.SOURCES if x.key == "oregon")
+    rows = [
+        {"full_name": "TIMOHA ROOFING LLC", "phone_number": "3608397345",
+         "orig_regis_date": "03/09/2026", "zip_code": "98604", "endorsement_text": "RSC"},
+        {"full_name": "OREGON WATERPROOFING LLC", "phone_number": "5037044092",
+         "orig_regis_date": "06/04/2026", "zip_code": "97005", "endorsement_text": "RSC"},
+    ]  # fmt: skip
+    monkeypatch.setattr(growth, "_get", lambda url, params: rows)
+    recs = growth.fetch_source(src, ["roof"], dt.date(2026, 12, 3))
+    assert [r.name for r in recs] == ["TIMOHA ROOFING LLC"]
+    assert recs[0].state == "WA"  # registered in Oregon, based in Washington
