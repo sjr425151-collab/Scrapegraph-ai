@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import config, growth, pipeline, sources, verify
@@ -161,16 +162,22 @@ def parse_region(region: str, radius_miles: float) -> tuple[str, str]:
             states.append(code)
             continue
         # "City, ST": geocode and use a radius box (catches suburbs).
-        res = (
-            session()
-            .get(
-                "https://nominatim.openstreetmap.org/search",
-                params={"q": f"{part}, USA", "format": "jsonv2", "limit": 1},
-                headers={"User-Agent": "SpotlightLeadgen/1.0 (lead export)"},
-                timeout=20,
-            )
-            .json()
-        )
+        res = None
+        for attempt in range(4):  # transient network errors happen
+            try:
+                res = (
+                    session()
+                    .get(
+                        "https://nominatim.openstreetmap.org/search",
+                        params={"q": f"{part}, USA", "format": "jsonv2", "limit": 1},
+                        headers={"User-Agent": "SpotlightLeadgen/1.0 (lead export)"},
+                        timeout=20,
+                    )
+                    .json()
+                )
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(2 * (attempt + 1))
         if not res:
             raise SystemExit(f"Could not locate region {part!r}")
         lat, lon = float(res[0]["lat"]), float(res[0]["lon"])
@@ -314,6 +321,22 @@ def choose_tier(
     return 0, [], counts  # unreachable: ladder is never empty
 
 
+# --keep-sites groups -> website statuses.
+SITE_GROUPS = {
+    "none": {
+        verify.NO_WEBSITE,
+        verify.NO_SITE_UNCHECKED,
+        verify.UNCONFIRMED,
+        verify.SOCIAL_ONLY,
+    },
+    "broken": {verify.BROKEN},
+    "parked": {verify.PARKED, verify.FREE_SUBDOMAIN},
+    "outdated": {verify.OUTDATED},
+    "uncheckable": {verify.UNCHECKABLE},
+    "ok": {verify.ACTIVE},
+}
+
+
 def _site_check(leads: list[Lead], opportunities_only: bool) -> list[Lead]:
     listed = [x for x in leads if x.listed_website]
     log.info("light-checking %d websites", len(listed))
@@ -385,6 +408,12 @@ def main() -> None:
         help="light one-request grade of each listed website",
     )
     p.add_argument(
+        "--keep-sites",
+        default="",
+        help="check sites and keep only these groups (comma-separated): "
+        + ", ".join(SITE_GROUPS),
+    )
+    p.add_argument(
         "--opportunities-only",
         action="store_true",
         help="with --check-sites: drop leads whose website passed the check",
@@ -424,7 +453,17 @@ def main() -> None:
         ladder = LADDER
     loosest = min(m for m, _ in ladder)
     region_sql, region_label = parse_region(a.region, a.radius)
-    rows = fetch(con, release, cats, region_sql, _cutoff(loosest, today), a.name_filter)
+    for attempt in range(3):  # S3 reads occasionally drop; retry the query
+        try:
+            rows = fetch(
+                con, release, cats, region_sql, _cutoff(loosest, today), a.name_filter
+            )
+            break
+        except Exception as e:  # noqa: BLE001
+            if attempt == 2:
+                raise
+            log.warning("Overture query failed (%s); retrying", type(e).__name__)
+            time.sleep(5 * (attempt + 1))
     rows.sort(key=lambda r: r[13] or "", reverse=True)  # newest listing wins dedup
     suppressed = pipeline.load_suppression(os.path.join(a.data_dir, "suppress.txt"))
 
@@ -475,7 +514,21 @@ def main() -> None:
             lead.opener = pipeline.opener(lead)
     if a.no_website_only:  # after growth matching, so listed sites are known
         leads = [x for x in leads if not x.listed_website]
-    if a.check_sites and a.opportunities_only:
+    if a.keep_sites:
+        a.check_sites = True
+        keep = set()
+        for g in a.keep_sites.split(","):
+            if g.strip() not in SITE_GROUPS:
+                raise SystemExit(
+                    f"--keep-sites: unknown group {g!r}; use {list(SITE_GROUPS)}"
+                )
+            keep |= SITE_GROUPS[g.strip()]
+        leads = _site_check(leads, False)
+        before = collections.Counter(x.website_status for x in leads)
+        leads = [x for x in leads if x.website_status in keep]
+        log.info("kept site groups %s; dropped %s", a.keep_sites,
+                 {k: v for k, v in before.items() if k not in keep})  # fmt: skip
+    elif a.check_sites and a.opportunities_only:
         # Check first so the ladder counts only leads worth calling.
         leads = _site_check(leads, True)
     step, leads, counts = choose_tier(leads, ladder, a.min_leads, today)
@@ -488,7 +541,7 @@ def main() -> None:
         len(ladder),
         counts,
     )
-    if a.check_sites and not a.opportunities_only:
+    if a.check_sites and not a.opportunities_only and not a.keep_sites:
         leads = _site_check(leads, False)
     leads.sort(key=lambda x: (-x.score, x.state, x.city))
 

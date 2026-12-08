@@ -39,17 +39,43 @@ class Page:
     error: Optional[str]
     text: str = ""
     elapsed: float = 0.0  # seconds to first response
+    server: str = ""  # Server response header (e.g. "cloudflare")
+
+
+def behind_proxy() -> bool:
+    """True when traffic goes through an egress proxy, where a failed
+    connection may be the proxy's doing rather than the website's."""
+    return bool(os.getenv("HTTPS_PROXY") or os.getenv("https_proxy"))
 
 
 def fetch(url: str, timeout: int = 12) -> Page:
-    """GET a URL, never raising. HTML bodies are truncated to 400 KB."""
-    try:
-        r = session().get(url, timeout=timeout, allow_redirects=True)
-        ctype = r.headers.get("content-type", "")
-        text = r.text[:400_000] if ("html" in ctype or not ctype) else ""
-        return Page(url, r.url, r.status_code, None, text, r.elapsed.total_seconds())
-    except requests.RequestException as e:
-        return Page(url, url, None, type(e).__name__)
+    """GET a URL, never raising. HTML bodies are truncated to 400 KB.
+    Connection-level failures are retried once."""
+    error = ""
+    for attempt in range(2):
+        try:
+            r = session().get(url, timeout=timeout, allow_redirects=True)
+            ctype = r.headers.get("content-type", "")
+            text = r.text[:400_000] if ("html" in ctype or not ctype) else ""
+            return Page(
+                url,
+                r.url,
+                r.status_code,
+                None,
+                text,
+                r.elapsed.total_seconds(),
+                r.headers.get("server", "").lower(),
+            )
+        except (
+            requests.exceptions.SSLError,
+            requests.exceptions.TooManyRedirects,
+        ) as e:
+            return Page(url, url, None, type(e).__name__)
+        except requests.RequestException as e:
+            error = type(e).__name__
+            if attempt == 0:
+                time.sleep(2)
+    return Page(url, url, None, error)
 
 
 @lru_cache(maxsize=8192)

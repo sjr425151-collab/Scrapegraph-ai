@@ -8,6 +8,7 @@ search. Only facts observed here end up in the lead.
 
 import datetime as dt
 import re
+import time
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
@@ -16,6 +17,7 @@ from . import config
 from .lead import Lead, name_key, phone_display
 from .net import (
     Page,
+    behind_proxy,
     dns_status,
     fetch,
     plain_http_available,
@@ -105,7 +107,7 @@ def outdated_signals(html: str, final_url: str, https_ok: bool) -> list[str]:
     """Observable signs that a site is dated."""
     low = html.lower()
     signals = []
-    if 'name="viewport"' not in low and "name='viewport'" not in low:
+    if not re.search(r"name\s*=\s*[\"']?viewport", low):  # quoted or minified
         signals.append("not mobile-friendly (no responsive viewport)")
     years = [
         int(y)
@@ -185,7 +187,7 @@ def check_site(url: str, lead: Lead | None = None) -> tuple[str, str, str]:
         return BROKEN, f"{host} has no web server address in DNS", url
     page, https_ok = _get(host + (urlparse(url).path if "//" in url else ""))
     if page is None:
-        if dns == "ok" and plain_http_available():
+        if dns == "ok" and plain_http_available() and not behind_proxy():
             return BROKEN, f"{host} does not respond on HTTPS or HTTP", url
         return UNVERIFIED, f"{host} could not be reached from this network", url
     if page.status is None and page.error == "SSLError":
@@ -203,10 +205,40 @@ def check_site(url: str, lead: Lead | None = None) -> tuple[str, str, str]:
         return SOCIAL_ONLY, f"{host} redirects to {config.SOCIAL_DOMAINS[fdom]}", final
     if fdom != dom and fdom in config.DIRECTORY_DOMAINS:
         return BROKEN, f"{host} redirects to {fdom} instead of a business site", url
+    if page.status in (404, 410) and urlparse(page.url).path not in ("", "/"):
+        # The listing links to an inner page; judge the homepage instead.
+        home, home_https = _get(host)
+        if home is not None and home.status is not None:
+            page, https_ok, final = home, home_https, home.final_url
     if page.status in (404, 410):
         return BROKEN, f"{host} returns HTTP {page.status} (page not found)", final
     if page.status and page.status >= 500:
-        return BROKEN, f"{host} returns HTTP {page.status} (server error)", final
+        time.sleep(3)  # transient errors are common; confirm before claiming
+        again = fetch(page.url)
+        if again.status is not None and again.status < 400:
+            page, final = again, again.final_url
+        elif page.status >= 520 or "cloudflare" in (page.server + again.server):
+            # Cloudflare 52x / WAF responses vary by request: not proof.
+            return (
+                UNCHECKABLE,
+                f"{host} returned HTTP {page.status} via Cloudflare during the check "
+                "(may be temporary; not claimed broken)",
+                final,
+            )
+        else:
+            # Hosts often answer automated requests with 5xx: not proof.
+            return (
+                UNCHECKABLE,
+                f"{host} returned HTTP {page.status} during the check "
+                "(may be temporary or bot protection; not claimed broken)",
+                final,
+            )
+    if page.status == 202:
+        return (
+            UNCHECKABLE,
+            f"{host} answered the automated check with an empty 202 (bot protection)",
+            final,
+        )
     if page.status and page.status >= 400:
         return (
             UNVERIFIED,
@@ -217,10 +249,18 @@ def check_site(url: str, lead: Lead | None = None) -> tuple[str, str, str]:
     if any(fhost.endswith(h) for h in config.FREE_SITE_HOSTS):
         return FREE_SUBDOMAIN, f"only a free builder page ({fhost})", final
     text = visible_text(page.text)
+    if len(text) < 1500 and config.ERROR_PAGE_MARKERS.search(text):
+        snippet = config.ERROR_PAGE_MARKERS.search(text).group(0)
+        return BROKEN, f'{host} shows a hosting error page ("{snippet}")', final
     if len(text) < 3000 and config.PARKED_MARKERS.search(text):
         return PARKED, f"{host} shows a parked/for-sale/placeholder page", final
-    if len(text) < 80 and "<script" not in page.text.lower():
-        return PARKED, f"{host} serves an empty page", final
+    if len(text) < 80:
+        return (
+            UNCHECKABLE,
+            f"{host} returned an empty or script-only page to the automated check "
+            "(content needs a browser or is bot-protected; not judged)",
+            final,
+        )
     if lead is not None:
         extract_contacts(lead, page.text, fdom)
         year = copyright_year(page.text)
@@ -228,6 +268,12 @@ def check_site(url: str, lead: Lead | None = None) -> tuple[str, str, str]:
             lead.evidence.append(f"website copyright {year}")
             lead.last_activity = max(lead.last_activity, f"{year}-01-01")
     signals = outdated_signals(page.text, final, https_ok)
+    if signals and signals[0].startswith("not mobile"):
+        # Confirm with a fresh HTTPS fetch before calling a site outdated.
+        again = fetch(f"https://{urlparse(final).hostname or host}/")
+        if again.status == 200 and len(visible_text(again.text)) >= 80:
+            page, final, https_ok = again, again.final_url, True
+            signals = outdated_signals(page.text, final, https_ok)
     if signals and (signals[0].startswith("not mobile") or len(signals) >= 2):
         return OUTDATED, f"{host}: " + "; ".join(signals), final
     notes = list(signals)
@@ -254,6 +300,8 @@ def light_check(lead: Lead) -> None:
         status = NO_SITE_UNCHECKED
         detail = f"listed 'website' {own} does not look like the business's own domain"
         final = ""
+    elif status in (BROKEN, PARKED):
+        final = lead.listed_website  # show their domain, not where it now redirects
     elif status == NO_WEBSITE:  # listed URL is a directory page
         status = NO_SITE_UNCHECKED
     lead.website_status, lead.website_detail, lead.website_url = status, detail, final

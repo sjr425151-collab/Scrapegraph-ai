@@ -227,15 +227,34 @@ _GENERIC_CATS = {
 }
 
 
+_RELEASE_CACHE = os.path.expanduser("~/.cache/leadgen/overture_release")
+
+
 def _overture_release() -> str:
+    """Latest Overture release; falls back to the last one seen when the
+    catalogue is briefly unavailable (releases stay valid for weeks)."""
     rel = os.getenv("LEADGEN_OVERTURE_RELEASE")
     if rel:
         return rel
-    return (
-        session()
-        .get("https://stac.overturemaps.org/catalog.json", timeout=20)
-        .json()["latest"]
-    )
+    for attempt in range(4):
+        try:
+            rel = (
+                session()
+                .get("https://stac.overturemaps.org/catalog.json", timeout=20)
+                .json()["latest"]
+            )
+            os.makedirs(os.path.dirname(_RELEASE_CACHE), exist_ok=True)
+            with open(_RELEASE_CACHE, "w", encoding="utf-8") as f:
+                f.write(rel)
+            return rel
+        except Exception:  # noqa: BLE001
+            time.sleep(3 * (attempt + 1))
+    if os.path.exists(_RELEASE_CACHE):
+        with open(_RELEASE_CACHE, encoding="utf-8") as f:
+            rel = f.read().strip()
+        log.warning("Overture catalogue unavailable; using cached release %s", rel)
+        return rel
+    raise RuntimeError("Overture release catalogue unavailable and no cached release")
 
 
 def _duckdb():

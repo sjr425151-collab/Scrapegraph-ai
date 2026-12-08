@@ -186,6 +186,14 @@ FREE_SITE_HOSTS = (
     "business.site", "sites.google.com", "wixsite.com", "godaddysites.com",
     "weebly.com", "square.site", "wordpress.com", "blogspot.com", "webs.com",
 )  # fmt: skip
+# Hosting error / default server pages served with HTTP 200.
+ERROR_PAGE_MARKERS = re.compile(
+    r"page cannot be displayed|contact your (service|hosting) provider|"
+    r"web ?site (is )?(temporarily )?unavailable|site not found|no such app|"
+    r"welcome to nginx|apache2? (ubuntu |debian )?default page|it works!|"
+    r"default web ?site page|index of /|error establishing a database connection",
+    re.I,
+)
 PARKED_MARKERS = re.compile(
     r"domain (is )?for sale|buy this domain|this domain (name )?(has expired|is "
     r"parked|may be for sale)|parked free|sedoparking|hugedomains|dan\.com|"

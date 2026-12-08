@@ -46,6 +46,8 @@ def offline(monkeypatch):
     net.missed_queries.clear()
     monkeypatch.setattr(verify, "dns_status", lambda host: "ok")
     monkeypatch.setattr(verify, "plain_http_available", lambda: True)
+    monkeypatch.setattr(verify, "behind_proxy", lambda: False)
+    monkeypatch.setattr(verify.time, "sleep", lambda s: None)
     monkeypatch.setattr(
         verify, "fetch", lambda url, timeout=12: Page(url, url, 404, None, "")
     )
@@ -110,7 +112,7 @@ def test_check_site_statuses(monkeypatch):
     monkeypatch.setattr(verify, "dns_status", lambda h: "ok")
     assert verify.check_site("acme.com")[0] == verify.BROKEN  # fixture 404
     serve(monkeypatch, {"acme.com": (503, "")})
-    assert "503" in verify.check_site("acme.com")[1]
+    assert verify.check_site("acme.com")[0] == verify.UNCHECKABLE  # never proof
     serve(
         monkeypatch,
         {"acme.com": (200, "<p>This domain is for sale! Buy this domain.</p>")},
@@ -527,3 +529,63 @@ def test_export_drops_chains():
         40.0, -83.0, "2026-02-01", ["Microsoft"],
     )  # fmt: skip
     assert export.to_lead(row, "r") is None
+
+
+def test_unreachable_behind_proxy_is_not_called_broken(monkeypatch):
+    serve(monkeypatch, {})  # every connection fails
+    assert verify.check_site("acme.com")[0] == verify.BROKEN
+    monkeypatch.setattr(verify, "behind_proxy", lambda: True)
+    assert verify.check_site("acme.com")[0] == verify.UNCHECKABLE
+
+
+def test_transient_and_bot_responses_are_not_claimed(monkeypatch):
+    monkeypatch.setattr(verify.time, "sleep", lambda s: None)
+    calls = []
+
+    def flaky(url, timeout=12):
+        calls.append(url)
+        if len(calls) == 1:
+            return Page(url, url, 520, None, "", 0.1, "cloudflare")
+        return Page(url, url, 200, None, MODERN, 0.1, "cloudflare")
+
+    monkeypatch.setattr(verify, "fetch", flaky)
+    assert verify.check_site("https://acme.com")[0] == verify.ACTIVE  # retry succeeded
+    monkeypatch.setattr(
+        verify,
+        "fetch",
+        lambda url, timeout=12: Page(url, url, 520, None, "", 0, "cloudflare"),
+    )
+    assert verify.check_site("https://acme.com")[0] == verify.UNCHECKABLE
+    serve(monkeypatch, {"acme.com": (202, "")})
+    assert verify.check_site("http://acme.com")[0] == verify.UNCHECKABLE
+    serve(monkeypatch, {"acme.com": (200, "<html></html>")})
+    assert verify.check_site("http://acme.com")[0] == verify.UNCHECKABLE
+
+
+def test_inner_page_404_falls_back_to_homepage(monkeypatch):
+    def fake(url, timeout=12):
+        if url.rstrip("/").endswith("/grand-rapids-mi"):
+            return Page(url, url, 404, None, "")
+        return Page(url, url, 200, None, MODERN)
+
+    monkeypatch.setattr(verify, "fetch", fake)
+    assert verify.check_site("https://acme.com/grand-rapids-mi")[0] == verify.ACTIVE
+
+
+def test_minified_viewport_and_script_stub(monkeypatch):
+    minified = MODERN.replace(
+        'name="viewport" content="width=device-width"',
+        "name=viewport content=width=device-width",
+    )
+    serve(monkeypatch, {"acme.com": (200, minified)})
+    assert verify.check_site("https://acme.com")[0] == verify.ACTIVE
+    stub = '<html><head><script>window.location.href="/lander"</script></head></html>'
+    serve(monkeypatch, {"acme.com": (200, stub)})
+    assert verify.check_site("https://acme.com")[0] == verify.UNCHECKABLE
+
+
+def test_hosting_error_page_is_broken(monkeypatch):
+    err = "<div><h3>Error. Page cannot be displayed. Please contact your service provider for more details.</h3></div>"
+    serve(monkeypatch, {"acme.com": (200, err)})
+    status, detail, _ = verify.check_site("https://acme.com")
+    assert status == verify.BROKEN and "hosting error" in detail

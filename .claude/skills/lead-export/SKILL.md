@@ -103,8 +103,27 @@ Automatic exclusions on every export:
   - **Report back:** the log line `rules used: ... (step N of 5; leads per
     step tried: [...])`. Tell the user which step was used and how many leads
     each step gave, so they can ask for a stricter cut.
-- **No-website only:** `--no-website-only` keeps just businesses with no
-  website listed.
+- **Option words to flags** (`--keep-sites` runs the site check first, so the
+  ladder counts only the kept leads):
+
+  | User says | Flags |
+  |---|---|
+  | "no website" | `--no-website-only` |
+  | "no website, site check" or "bad or no websites" | `--keep-sites none,broken,parked,outdated` |
+  | "no website, broken site" | `--keep-sites none,broken` |
+  | "site check" (grade everything) | `--check-sites` |
+
+  Exclude "not checkable" sites unless the user asks for them: they are not
+  evidence of a problem.
+- **Verdicts are conservative.** A site is "broken" only when:
+  - its domain no longer resolves or has no web address;
+  - its homepage returns 404/410;
+  - it shows a hosting error page.
+
+  These are only "not checkable": connection failures behind a proxy,
+  5xx/Cloudflare errors, empty or script-only pages, and 202 responses.
+- **Before sending, independently re-check each broken, parked and outdated
+  claim:** DNS via a second resolver, plus a fresh request.
 - **Rows:** each row says "No website listed (not checked)" or "Website listed
   (not checked)". No-website rows rank first.
 - **Growth:** when the user asks for "growth" (small or growing companies),
