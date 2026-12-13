@@ -372,10 +372,11 @@ def write_csv(path: str, leads: list[Lead], append: bool = False) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     new = not (append and os.path.exists(path))
     with open(path, "a" if append else "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=GHL_COLUMNS)
+        extra = list(dict.fromkeys(k for lead in leads for k in lead.extra))
+        w = csv.DictWriter(f, fieldnames=GHL_COLUMNS + extra)
         if new:
             w.writeheader()
-        w.writerows(to_ghl(lead) for lead in leads)
+        w.writerows({**to_ghl(lead), **lead.extra} for lead in leads)
 
 
 # ------------------------------------------------------------------ run

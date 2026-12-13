@@ -589,3 +589,23 @@ def test_hosting_error_page_is_broken(monkeypatch):
     serve(monkeypatch, {"acme.com": (200, err)})
     status, detail, _ = verify.check_site("https://acme.com")
     assert status == verify.BROKEN and "hosting error" in detail
+
+
+def test_tier_b_assignment_and_extra_columns(tmp_path):
+    from leadgen import tierb
+
+    t = tierb.assign_tier
+    assert t(verify.BROKEN, None, None, None, False) == "A"
+    assert t(verify.OUTDATED, True, True, None, False) == "A"
+    assert t(verify.ACTIVE, True, True, None, False) == "B"
+    assert t(verify.ACTIVE, False, True, True, False) == "B"
+    assert t(verify.ACTIVE, False, True, None, False) == "B-candidate"
+    assert t(verify.ACTIVE, False, True, False, False) == ""
+    assert t(verify.ACTIVE, True, True, None, True) == ""  # recent agency credit
+    lead = make_lead(website_status=verify.ACTIVE)
+    lead.extra = {"tier": "B", "https_ok": False, "overflow_px": 624}
+    path = tmp_path / "t.csv"
+    pipeline.write_csv(str(path), [lead])
+    row = next(csv.DictReader(open(path, encoding="utf-8")))
+    assert row["tier"] == "B" and row["overflow_px"] == "624"
+    assert list(row)[: len(pipeline.GHL_COLUMNS)] == pipeline.GHL_COLUMNS

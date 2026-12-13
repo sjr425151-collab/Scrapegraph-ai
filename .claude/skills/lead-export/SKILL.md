@@ -115,6 +115,12 @@ Automatic exclusions on every export:
 
   Exclude "not checkable" sites unless the user asks for them: they are not
   evidence of a problem.
+- **Tier B (live sites with weaknesses):** add `--tier-b` (optionally
+  `--tiers A,B,B-candidate`). It adds these columns: tier, https_ok,
+  viewport_ok, overflow_px (headless 412 px probe, `leadgen/mobile_probe.js`),
+  tel_link, form_present, copyright_year, cms_version, psi_mobile_score
+  (needs `PSI_API_KEY`) and screened_on. Without PSI, one-signal sites are
+  `B-candidate`.
 - **Verdicts are conservative.** A site is "broken" only when:
   - its domain no longer resolves or has no web address;
   - its homepage returns 404/410;

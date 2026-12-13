@@ -24,7 +24,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, growth, pipeline, sources, verify
+from . import config, growth, pipeline, sources, tierb, verify
 from .lead import Lead, name_key, phone_digits
 from .net import session
 
@@ -414,6 +414,17 @@ def main() -> None:
         + ", ".join(SITE_GROUPS),
     )
     p.add_argument(
+        "--tier-b",
+        action="store_true",
+        help="add Tier B columns (W3 not secure, W4 not mobile-ready, W5 slow) "
+        "for live sites; implies --check-sites. W5 needs PSI_API_KEY",
+    )
+    p.add_argument(
+        "--tiers",
+        default="",
+        help="with --tier-b: keep only these tiers, e.g. 'A,B' or 'A,B,B-candidate'",
+    )
+    p.add_argument(
         "--opportunities-only",
         action="store_true",
         help="with --check-sites: drop leads whose website passed the check",
@@ -541,8 +552,16 @@ def main() -> None:
         len(ladder),
         counts,
     )
+    if a.tier_b and not a.check_sites:
+        a.check_sites = True  # Tier B needs graded live sites
     if a.check_sites and not a.opportunities_only and not a.keep_sites:
         leads = _site_check(leads, False)
+    if a.tier_b:
+        tierb.screen(leads, today)
+        log.info("tiers: %s", dict(collections.Counter(x.extra["tier"] for x in leads)))
+        if a.tiers:
+            want = {t.strip() for t in a.tiers.split(",")}
+            leads = [x for x in leads if x.extra["tier"] in want]
     leads.sort(key=lambda x: (-x.score, x.state, x.city))
 
     slug = re.sub(r"[^a-z0-9]+", "-", (a.industry or cats[0]).lower()).strip("-")

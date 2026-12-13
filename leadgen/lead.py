@@ -76,6 +76,9 @@ class Lead:
     lat: Optional[float] = None
     lon: Optional[float] = None
     socials: dict = field(default_factory=dict)
+    extra: dict = field(
+        default_factory=dict
+    )  # optional extra CSV columns (e.g. Tier B)
     source_urls: list = field(default_factory=list)
     evidence: list = field(default_factory=list)  # activity / presence facts
     # filled by verification
