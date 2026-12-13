@@ -609,3 +609,216 @@ def test_tier_b_assignment_and_extra_columns(tmp_path):
     row = next(csv.DictReader(open(path, encoding="utf-8")))
     assert row["tier"] == "B" and row["overflow_px"] == "624"
     assert list(row)[: len(pipeline.GHL_COLUMNS)] == pipeline.GHL_COLUMNS
+
+
+# ------------------------------------------------------------ QS standard
+
+
+def _page(**kw):
+    base = {
+        "page_kind": "ok",
+        "status": 200,
+        "https": True,
+        "tls_error": False,
+        "viewport_meta": True,
+        "scroll_width": 412,
+        "tel_link": True,
+        "forms": 1,
+        "booking": False,
+        "chat": False,
+        "copyright_year": 2026,
+        "h1": True,
+        "img_count": 0,
+        "img_missing_alt": 0,
+        "load_ms": 2000,
+        "name_hit": True,
+        "phone_hit": True,
+        "title": "Acme Roofing",
+        "text_sample": "Acme Roofing - roof repair and replacement in Lansing " * 5,
+    }
+    base.update(kw)
+    return base
+
+
+def _rec(desktop=None, mobile=None, error_kind=None):
+    return {"desktop": desktop, "mobile": mobile, "error_kind": error_kind}
+
+
+def _qs(lead, dns=None, renders=None, search=None, **gates):
+    import datetime as dt
+
+    from leadgen import qualify
+
+    dns = dns or {}
+    renders = renders or {}
+
+    def render_fn(jobs):
+        return {j["id"]: renders[j["url"]] for j in jobs if j["url"] in renders}
+
+    facts = qualify.gather(lead, lambda h: dns.get(h, "nxdomain"), render_fn, search)
+    return qualify.assess(lead, facts, dt.date(2026, 12, 13), gates=gates)
+
+
+def _qs_lead(**kw):
+    base = {
+        "address": "1 Main St",
+        "last_activity": "2026-06-01",
+        "datasets": ["Microsoft", "Foursquare"],
+    }
+    base.update(kw)
+    lead = make_lead(**base)
+    lead.extra["identity_sources"] = ["https://example.org/listing"]
+    return lead
+
+
+def test_qs_dead_domain_is_defunct_and_kills_email():
+    from leadgen import qualify
+
+    lead = _qs_lead(listed_website="https://acmeroof.com", email="bob@acmeroof.com")
+    a = _qs(lead, dns={"acmeroof.com": "nxdomain"})
+    assert a.website_class == qualify.DEFUNCT and a.deficiency == 90
+    assert "email_domain_unresolvable" in a.flags
+    assert a.gate == "PASS", a.failures
+
+
+def test_qs_inspected_site_scores_only_measured_signals():
+    from leadgen import qualify
+
+    lead = _qs_lead(listed_website="https://acmeroofing.com/")
+    page = _page(viewport_meta=False, scroll_width=980, copyright_year=None)
+    a = _qs(
+        lead,
+        dns={"acmeroofing.com": "ok"},
+        renders={"https://acmeroofing.com/": _rec(page, page)},
+    )
+    assert a.website_class == qualify.INSPECTED
+    # no viewport (25) + overflow (15); a missing copyright year adds nothing
+    assert a.deficiency == 40 and a.signals["copyright_year"] is None
+    assert any(e["field"] == "identity" and e["status"] == "verified"
+               for e in a.evidence)  # fmt: skip
+
+
+def test_qs_never_scores_without_inspection_evidence():
+    from leadgen import qualify
+
+    lead = _qs_lead(listed_website="https://acmeroofing.com/")
+    blocked = _page(page_kind="blocked", status=403)
+    cases = {
+        "blocked": (_rec(error_kind="blocked"), qualify.INACCESSIBLE),
+        "partial": (_rec(_page(), None, "tls_or_upstream"), qualify.INSPECTION_FAILED),
+        "crash": (None, qualify.INSPECTION_FAILED),
+        "not ours": (
+            _rec(_page(name_hit=False, phone_hit=False),
+                 _page(name_hit=False, phone_hit=False)),
+            qualify.UNVERIFIED,
+        ),  # fmt: skip
+    }
+    assert blocked["page_kind"] == "blocked"
+    for name, (rec, cls) in cases.items():
+        renders = {"https://acmeroofing.com/": rec} if rec else {}
+        a = _qs(lead, dns={"acmeroofing.com": "ok"}, renders=renders)
+        assert a.website_class == cls, name
+        assert a.deficiency is None and a.gate == "HOLD", name
+        assert any(f.startswith("G3") for f in a.failures), name
+
+
+def test_qs_deep_link_404_is_judged_by_homepage():
+    from leadgen import qualify
+
+    lead = _qs_lead(listed_website="https://bigbuilder.com/communities/acme")
+    nf = _page(page_kind="not_found", status=404)
+    home = _page(name_hit=False, phone_hit=False)
+    a = _qs(
+        lead,
+        dns={"bigbuilder.com": "ok"},
+        renders={
+            "https://bigbuilder.com/communities/acme": _rec(nf, nf),
+            "https://bigbuilder.com/": _rec(home, home),
+        },
+    )
+    assert a.website_class == qualify.UNVERIFIED
+    assert "listed_deep_link_404" in a.flags and a.deficiency is None
+
+
+def test_qs_no_listed_site_discovers_own_domain():
+    from leadgen import qualify
+
+    lead = _qs_lead(name="Olson Cement Work & Construction", city="Taylor")
+    assert "olsoncement.com" in qualify.discovery_domains(lead.name, lead.city)
+    page = _page(name_hit=True, phone_hit=True)
+    a = _qs(
+        lead,
+        dns={"olsoncement.com": "ok"},
+        renders={"https://olsoncement.com/": _rec(page, page)},
+    )
+    assert a.website_class == qualify.INSPECTED  # never "no website"
+
+
+def test_qs_guessed_domain_needs_phone_or_city():
+    from leadgen import qualify
+
+    lead = _qs_lead(name="Tilecraft", city="Los Angeles")
+    other = _page(phone_hit=False, text_sample="TileCraft LLC flooring in Tucson AZ")
+    a = _qs(
+        lead,
+        dns={"tilecraftllc.com": "ok"},
+        renders={"https://tilecraftllc.com/": _rec(other, other)},
+    )
+    assert a.website_class == qualify.NONE_LIKELY  # someone else's site
+
+
+def test_qs_no_website_classes_and_gates():
+    from leadgen import qualify
+
+    lead = _qs_lead(name="Colleur Contracting", city="Marquette")
+    # a candidate domain that cannot be inspected: absence is not established
+    a = _qs(
+        lead,
+        dns={"colleurcontracting.com": "ok"},
+        renders={"https://colleurcontracting.com/": _rec(error_kind="blocked")},
+    )
+    assert a.website_class == qualify.NONE_UNCONFIRMED and a.deficiency is None
+    # every candidate checked, no web search: likely, held by default
+    a = _qs(lead)
+    assert a.website_class == qualify.NONE_LIKELY and a.gate == "HOLD"
+    assert _qs(lead, accept_no_website_likely=True).gate == "PASS"
+    # discovery + web search found nothing: confirmed
+    a = _qs(lead, search=lambda x: ("", True))
+    assert a.website_class == qualify.NONE_CONFIRMED and a.gate == "PASS"
+
+
+def test_qs_identity_and_activity_gates():
+    lead = _qs_lead(listed_website="https://acmeroof.com")
+    lead.extra.pop("identity_sources")
+    a = _qs(lead, dns={"acmeroof.com": "nxdomain"})
+    assert any("identity not corroborated" in f for f in a.failures)
+    stale = _qs_lead(listed_website="https://acmeroof.com", last_activity="")
+    a = _qs(stale, dns={"acmeroof.com": "nxdomain"})
+    assert any(f.startswith("G2") for f in a.failures)
+    # missing data is recorded as missing, never as a negative finding
+    assert any(
+        e["field"] == "last_activity" and e["status"] == "missing" for e in a.evidence
+    )
+
+
+def test_ledger_blocks_redelivery(tmp_path):
+    import datetime as dt
+
+    from leadgen import qualify
+    from leadgen.ledger import Ledger
+
+    path = str(tmp_path / "ledger.jsonl")
+    lead = _qs_lead(listed_website="https://acmeroof.com")
+    assert Ledger(path).record([lead], "batch-1", "SAE") == 1
+    again = Ledger(path)
+    twin = _qs_lead(phone="5173219999", listed_website="https://www.acmeroof.com/x")
+    assert again.match(twin)["batch"] == "batch-1"  # same domain
+    facts = qualify.gather(twin, lambda h: "nxdomain", lambda jobs: {})
+    a = qualify.assess(twin, facts, dt.date(2026, 12, 13), again.match(twin))
+    assert any(f.startswith("G7") for f in a.failures)
+
+
+def test_unchecked_sites_get_no_website_points():
+    unchecked = make_lead(website_status=verify.NO_SITE_UNCHECKED)
+    active = make_lead(website_status=verify.ACTIVE)
+    assert pipeline.score(unchecked) == pipeline.score(active)

@@ -153,6 +153,18 @@ Automatic exclusions on every export:
   as Broken, Parked, Outdated, OK or not checkable, with notes such as slow
   load or no tap-to-call link. Add `--opportunities-only` to drop sites that
   passed.
+- **Production standard (QS, `leadgen/qualify.py`):** `--qualify` runs DNS,
+  own-domain discovery and a rendered desktop + mobile inspection
+  (`leadgen/inspect_site.js`, needs node + Playwright). It writes
+  `_qs_pass.csv`, `_qs_hold.csv` (with every failed gate) and
+  `_qs_evidence.jsonl`. Any delivery to SAE or another automated outreach
+  system must use QS-passing rows only, and only once the founder has
+  approved the standard. Never describe a held lead's website as broken,
+  outdated or absent unless its QS class says so: `website_inaccessible`,
+  `inspection_failed`, `website_ownership_unverified` and
+  `no_website_unconfirmed` mean "unknown", not "bad". `--record-delivery
+  DEST` writes passing rows to the dedup ledger; use it only for an approved
+  delivery.
 
 ## GoHighLevel
 

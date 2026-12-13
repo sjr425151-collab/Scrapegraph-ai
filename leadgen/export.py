@@ -275,6 +275,7 @@ def to_lead(row: tuple, release: str) -> Lead | None:
         lead.add_social(url)
         lead.add_source(url)
     updated = (updated or "")[:10]
+    lead.datasets = list(datasets or [])
     lead.last_activity = updated
     if updated:
         lead.evidence.append(
@@ -429,6 +430,19 @@ def main() -> None:
         action="store_true",
         help="with --check-sites: drop leads whose website passed the check",
     )
+    p.add_argument(
+        "--qualify",
+        action="store_true",
+        help="apply the QS production standard (DNS, rendered desktop+mobile "
+        "inspection, discovery, scores, gates); writes _qs_pass/_qs_hold CSVs "
+        "and an evidence JSONL",
+    )
+    p.add_argument(
+        "--record-delivery",
+        metavar="DESTINATION",
+        help="with --qualify: add QS-passing leads to the dedup ledger as "
+        "delivered to DESTINATION (only for an approved delivery)",
+    )
     p.add_argument("--data-dir", default=config.DATA_DIR)
     p.add_argument("--out-dir", default=config.OUTPUT_DIR)
     a = p.parse_args()
@@ -575,7 +589,36 @@ def main() -> None:
         len(rows),
         out,
     )
+    if a.qualify:
+        _qualify(leads, today, out, a.data_dir, a.record_delivery)
     print(out)
+
+
+def _qualify(leads, today, out, data_dir, destination) -> None:
+    from . import ledger as ledger_mod
+    from . import qualify, render
+    from .net import dns_status
+
+    if not render.available():
+        raise SystemExit("--qualify needs node + Playwright for rendered inspection")
+    led = ledger_mod.Ledger(os.path.join(data_dir, "ledger.jsonl"))
+    results = qualify.qualify_all(leads, today, dns_status, render.render_sites, led)
+    base = out[: -len(".csv")]
+    passed = [x for x in leads if x.extra["QS Gate"] == "PASS"]
+    held = [x for x in leads if x.extra["QS Gate"] != "PASS"]
+    pipeline.write_csv(base + "_qs_pass.csv", passed)
+    pipeline.write_csv(base + "_qs_hold.csv", held)
+    qualify.write_evidence(base + "_qs_evidence.jsonl", leads, results)
+    log.info(
+        "QS %s: %d pass, %d hold; classes %s",
+        qualify.VERSION,
+        len(passed),
+        len(held),
+        dict(collections.Counter(r.website_class for r in results)),
+    )
+    if destination and passed:
+        added = led.record(passed, passed[0].batch, destination)
+        log.info("recorded %d delivered leads in the ledger", added)
 
 
 if __name__ == "__main__":

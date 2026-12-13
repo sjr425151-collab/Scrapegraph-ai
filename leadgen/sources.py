@@ -360,6 +360,7 @@ def _from_overture(row: tuple, release: str) -> Lead | None:
         lead.add_social(url)
         lead.add_source(url)
     updated = (updated or "")[:10]
+    lead.datasets = list(datasets or [])
     lead.evidence.append(
         f"listing updated {updated} in {'/'.join(datasets or [])} data "
         f"(Overture Maps {release})"

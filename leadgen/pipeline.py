@@ -80,10 +80,12 @@ _STATUS_POINTS = {
     verify.PARKED: 40,
     verify.FREE_SUBDOMAIN: 35,
     verify.OUTDATED: 30,
-    verify.UNCONFIRMED: 35,
-    verify.UNCHECKABLE: 10,
-    verify.NO_SITE_UNCHECKED: 35,
-    verify.LISTED_UNCHECKED: 5,
+    # No website points without inspection evidence (QS audit, Dec 2026):
+    # unchecked, unconfirmed and uncheckable sites are unknown, not deficient.
+    verify.UNCONFIRMED: 0,
+    verify.UNCHECKABLE: 0,
+    verify.NO_SITE_UNCHECKED: 0,
+    verify.LISTED_UNCHECKED: 0,
     verify.ACTIVE: 0,
 }
 

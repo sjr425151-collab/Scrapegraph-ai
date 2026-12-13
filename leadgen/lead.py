@@ -76,6 +76,7 @@ class Lead:
     lat: Optional[float] = None
     lon: Optional[float] = None
     socials: dict = field(default_factory=dict)
+    datasets: list = field(default_factory=list)  # sources with a dated update
     extra: dict = field(
         default_factory=dict
     )  # optional extra CSV columns (e.g. Tier B)
