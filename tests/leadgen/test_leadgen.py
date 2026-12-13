@@ -778,6 +778,13 @@ def test_qs_no_website_classes_and_gates():
         renders={"https://colleurcontracting.com/": _rec(error_kind="blocked")},
     )
     assert a.website_class == qualify.NONE_UNCONFIRMED and a.deficiency is None
+    # ...but a bare one-word .com (colleur.com) is not their domain: no block
+    a = _qs(
+        lead,
+        dns={"colleur.com": "ok"},
+        renders={"https://colleur.com/": _rec(error_kind="blocked")},
+    )
+    assert a.website_class == qualify.NONE_LIKELY
     # every candidate checked, no web search: likely, held by default
     a = _qs(lead)
     assert a.website_class == qualify.NONE_LIKELY and a.gate == "HOLD"

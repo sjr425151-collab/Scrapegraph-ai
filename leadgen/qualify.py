@@ -469,7 +469,11 @@ def assess(
             "other",
             "proxy",
         }:
-            if dns == "ok":
+            # A bare one-word .com (kitchen.com, plumbing.com) is almost never
+            # the business's own domain, so its failure does not block.
+            words = re.findall(r"[a-z0-9]+", lead.name.lower())
+            weak = src == "guess" and dom.removesuffix(".com") in words
+            if dns == "ok" and not weak:
                 flags.append(f"candidate_{dom}_not_inspectable")
     if f.search_site and not found:
         flags.append("web_search_found_site")
